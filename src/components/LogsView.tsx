@@ -234,6 +234,13 @@ export const LogsView: React.FC<LogsViewProps> = ({
                 </div>
               </div>
 
+              {selectedLog.error && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs font-mono text-rose-300">
+                  <span className="font-bold block mb-1">Upstream / Router Error</span>
+                  {selectedLog.error}
+                </div>
+              )}
+
               {/* Request Payload */}
               <div>
                 <span className="block text-xs font-semibold text-slate-300 mb-1 font-mono">
@@ -249,7 +256,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                 <span className="block text-xs font-semibold text-slate-300 mb-1 font-mono">
                   Response Output Preview
                 </span>
-                <pre className="p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-xs text-emerald-400 overflow-x-auto whitespace-pre-wrap">
+                <pre className={`p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-xs overflow-x-auto whitespace-pre-wrap ${selectedLog.statusCode >= 400 ? 'text-rose-300' : 'text-emerald-400'}`}>
                   {selectedLog.responsePreview || 'No response recorded'}
                 </pre>
               </div>

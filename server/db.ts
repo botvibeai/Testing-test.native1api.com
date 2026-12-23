@@ -5,19 +5,24 @@ import type { RouterConfig, TokenBalance, GatewayApiKey, RequestLog, ModalityPri
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_FILE = path.join(DATA_DIR, 'native1api_store.json');
+const KEY_FILE = path.join(DATA_DIR, 'locked_upstream_key.txt');
+
+const DEFAULT_SUPPLIER_URL = 'https://api.apinex.bond/v1';
+const DEFAULT_GATEWAY_URL = 'https://test.native1api.com';
+const DEFAULT_TIMEOUT_MS = 15000;
 
 const DEFAULT_CONFIG: RouterConfig = {
-  primaryUpstreamUrl: process.env.APINEX_BASE_URL || 'https://api.apinex.bond/v1',
-  testBaseUrl: process.env.TEST_NATIVE1_URL || 'https://test.native1api.com',
-  prodBaseUrl: process.env.NATIVE1_BASE_URL || 'https://test.native1api.com/v1',
-  activeTarget: 'smart_failover',
-  upstreamApiKey: process.env.UPSTREAM_API_KEY || process.env.TESTNATIVE1_API_KEY || '',
+  primaryUpstreamUrl: process.env.APINEX_BASE_URL || DEFAULT_SUPPLIER_URL,
+  testBaseUrl: process.env.TEST_NATIVE1_URL || DEFAULT_GATEWAY_URL,
+  prodBaseUrl: `${(process.env.TEST_NATIVE1_URL || DEFAULT_GATEWAY_URL).replace(/\/+$/, '')}/v1`,
+  activeTarget: 'primary',
+  upstreamApiKey: process.env.UPSTREAM_API_KEY || process.env.APINEX_API_KEY || '',
   native1ApiKey: '',
-  paywallBypassEnabled: true, // Bypass paywalls on Native1API for testing
-  markupMultiplier: 5.0, // 5x markup
+  paywallBypassEnabled: true,
+  markupMultiplier: 5.0,
   databaseUrl: process.env.DATABASE_URL || '',
   enableStream: true,
-  timeoutMs: 15000, // 15 seconds standard cut-off timeout
+  timeoutMs: DEFAULT_TIMEOUT_MS,
 };
 
 const DEFAULT_BALANCE: TokenBalance = {
@@ -43,7 +48,7 @@ const DEFAULT_PRICING: ModalityPricing[] = [
 const DEFAULT_API_KEYS: GatewayApiKey[] = [
   {
     id: 'key-default-admin',
-    name: 'Native1API Master Key',
+    name: 'Test Gateway Master Key',
     key: 'sk-native1-master-bypass-' + Math.random().toString(36).substring(2, 10),
     createdAt: new Date().toISOString(),
     usageCount: 0,
@@ -63,7 +68,6 @@ let pgPool: pg.Pool | null = null;
 let isNeonConnected = false;
 let neonError: string | null = null;
 
-// Initialize in-memory cache from file or defaults
 let memoryStore: LocalStore = {
   config: { ...DEFAULT_CONFIG },
   balance: { ...DEFAULT_BALANCE },
@@ -72,7 +76,63 @@ let memoryStore: LocalStore = {
   logs: [],
 };
 
-const KEY_FILE = path.join(DATA_DIR, 'locked_upstream_key.txt');
+// Normalize config to prevent self-proxying loops, stale URLs, or unbounded timeouts
+function normalizeConfig(raw: Partial<RouterConfig>): RouterConfig {
+  const merged: RouterConfig = { ...DEFAULT_CONFIG, ...raw };
+
+  // Strip trailing slashes on URLs
+  const cleanGatewayUrl = (merged.testBaseUrl || DEFAULT_GATEWAY_URL).trim().replace(/\/+$/, '');
+  let cleanSupplierUrl = (merged.primaryUpstreamUrl || DEFAULT_SUPPLIER_URL).trim().replace(/\/+$/, '');
+
+  // Never allow the supplier URL to point back at this gateway itself (prevents infinite loops)
+  const lowerSupplier = cleanSupplierUrl.toLowerCase();
+  if (
+    !cleanSupplierUrl ||
+    lowerSupplier === 'https://apinex.bond' ||
+    lowerSupplier === 'https://apinex.bond/v1' ||
+    lowerSupplier.includes('test.native1api.com') ||
+    lowerSupplier === 'https://native1api.com' ||
+    lowerSupplier === 'https://native1api.com/v1'
+  ) {
+    cleanSupplierUrl = DEFAULT_SUPPLIER_URL;
+  }
+
+  // Ensure prodBaseUrl mirrors this gateway's OpenAI /v1 URL (native1api.com is not used)
+  const cleanProdUrl = `${cleanGatewayUrl}/v1`;
+
+  // Only two real routing modes: 'primary' (live supplier proxy) or 'mock_simulation'
+  const activeTarget: RouterConfig['activeTarget'] =
+    merged.activeTarget === 'mock_simulation' ? 'mock_simulation' : 'primary';
+
+  // Clamp timeoutMs between 1s and 120s (default 15s)
+  const parsedTimeout = Number(merged.timeoutMs);
+  const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0
+    ? Math.min(120000, Math.max(1000, Math.round(parsedTimeout)))
+    : DEFAULT_TIMEOUT_MS;
+
+  // Ensure markupMultiplier is valid
+  const parsedMarkup = Number(merged.markupMultiplier);
+  const markupMultiplier = Number.isFinite(parsedMarkup) && parsedMarkup >= 1
+    ? parsedMarkup
+    : 5.0;
+
+  // Treat obviously fake placeholder keys from earlier tests as empty
+  let upstreamApiKey = typeof merged.upstreamApiKey === 'string' ? merged.upstreamApiKey.trim() : '';
+  if (upstreamApiKey === 'sk-apinex-test9876543210zyxwvu') {
+    upstreamApiKey = '';
+  }
+
+  return {
+    ...merged,
+    primaryUpstreamUrl: cleanSupplierUrl,
+    testBaseUrl: cleanGatewayUrl,
+    prodBaseUrl: cleanProdUrl,
+    activeTarget,
+    upstreamApiKey,
+    markupMultiplier,
+    timeoutMs,
+  };
+}
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -86,7 +146,7 @@ function loadLocalFile() {
     try {
       const data = JSON.parse(fs.readFileSync(STORE_FILE, 'utf-8'));
       memoryStore = {
-        config: { ...DEFAULT_CONFIG, ...(data.config || {}) },
+        config: normalizeConfig(data.config || {}),
         balance: { ...DEFAULT_BALANCE, ...(data.balance || {}) },
         pricing: Array.isArray(data.pricing) && data.pricing.length > 0 ? data.pricing : [...DEFAULT_PRICING],
         apiKeys: Array.isArray(data.apiKeys) && data.apiKeys.length > 0 ? data.apiKeys : [...DEFAULT_API_KEYS],
@@ -95,21 +155,24 @@ function loadLocalFile() {
     } catch (err) {
       console.warn('Failed to parse local store file, using defaults', err);
     }
-  } else {
-    saveLocalFile();
   }
 
-  // Load locked upstream key from dedicated file if present
+  // Load locked upstream key from dedicated file only if non-empty and not placeholder
   if (fs.existsSync(KEY_FILE)) {
     try {
       const lockedKey = fs.readFileSync(KEY_FILE, 'utf-8').trim();
-      if (lockedKey) {
+      if (lockedKey && lockedKey !== 'sk-apinex-test9876543210zyxwvu') {
         memoryStore.config.upstreamApiKey = lockedKey;
+      } else if (lockedKey === 'sk-apinex-test9876543210zyxwvu') {
+        fs.unlinkSync(KEY_FILE);
       }
     } catch (err) {
       console.warn('Failed to read KEY_FILE', err);
     }
   }
+
+  // Persist normalized config back so stale values on disk are cleaned up
+  saveLocalFile();
 }
 
 function saveLocalFile() {
@@ -118,6 +181,8 @@ function saveLocalFile() {
     fs.writeFileSync(STORE_FILE, JSON.stringify(memoryStore, null, 2), 'utf-8');
     if (memoryStore.config.upstreamApiKey) {
       fs.writeFileSync(KEY_FILE, memoryStore.config.upstreamApiKey, 'utf-8');
+    } else if (fs.existsSync(KEY_FILE)) {
+      fs.unlinkSync(KEY_FILE);
     }
   } catch (err) {
     console.error('Failed to write local store file', err);
@@ -146,8 +211,7 @@ export async function initDatabase(dbUrl?: string): Promise<{ connected: boolean
     });
 
     const client = await pgPool.connect();
-    
-    // Create tables if they do not exist
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS native1_store (
         key VARCHAR(64) PRIMARY KEY,
@@ -156,20 +220,32 @@ export async function initDatabase(dbUrl?: string): Promise<{ connected: boolean
       );
     `);
 
-    // Verify or load remote store
     const res = await client.query('SELECT key, value FROM native1_store');
     const dbMap = new Map<string, any>();
     for (const row of res.rows) {
       dbMap.set(row.key, row.value);
     }
 
-    if (dbMap.has('config')) memoryStore.config = dbMap.get('config');
-    if (dbMap.has('balance')) memoryStore.balance = dbMap.get('balance');
+    if (dbMap.has('config')) {
+      const rawDbConfig = dbMap.get('config');
+      memoryStore.config = normalizeConfig(rawDbConfig);
+      // Persist normalized config back to Neon if stale URL/mode/timeout was migrated
+      if (
+        rawDbConfig?.primaryUpstreamUrl !== memoryStore.config.primaryUpstreamUrl ||
+        rawDbConfig?.prodBaseUrl !== memoryStore.config.prodBaseUrl ||
+        rawDbConfig?.activeTarget !== memoryStore.config.activeTarget
+      ) {
+        await client.query(
+          'INSERT INTO native1_store (key, value, updated_at) VALUES ($1, $2, CURRENT_TIMESTAMP) ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = CURRENT_TIMESTAMP',
+          ['config', memoryStore.config]
+        );
+      }
+    }
+    if (dbMap.has('balance')) memoryStore.balance = { ...DEFAULT_BALANCE, ...dbMap.get('balance') };
     if (dbMap.has('pricing')) memoryStore.pricing = dbMap.get('pricing');
     if (dbMap.has('apiKeys')) memoryStore.apiKeys = dbMap.get('apiKeys');
     if (dbMap.has('logs')) memoryStore.logs = dbMap.get('logs');
 
-    // Save initial state back if empty
     if (!dbMap.has('balance')) {
       await client.query(
         'INSERT INTO native1_store (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2',
@@ -180,6 +256,7 @@ export async function initDatabase(dbUrl?: string): Promise<{ connected: boolean
     client.release();
     isNeonConnected = true;
     neonError = null;
+    saveLocalFile();
     return { connected: true, message: 'Successfully connected to Neon PostgreSQL database!' };
   } catch (err: any) {
     console.warn('Neon DB connection failed:', err.message);
@@ -203,13 +280,12 @@ async function persistKey(key: 'config' | 'balance' | 'pricing' | 'apiKeys' | 'l
   }
 }
 
-// Database Getters & Setters
 export function getConfig(): RouterConfig {
   return { ...memoryStore.config };
 }
 
 export async function updateConfig(newConfig: Partial<RouterConfig>): Promise<RouterConfig> {
-  memoryStore.config = { ...memoryStore.config, ...newConfig };
+  memoryStore.config = normalizeConfig({ ...memoryStore.config, ...newConfig });
   await persistKey('config', memoryStore.config);
   return { ...memoryStore.config };
 }
@@ -229,68 +305,58 @@ export async function deductTokens(
   completionTokens: number,
   modality: 'text' | 'image' | 'video' | 'voice' | 'embedding' = 'text'
 ): Promise<{ chargedFrom: 'free' | 'paid' | 'bypassed'; baseCost: number; markedUpCost: number; balance: TokenBalance }> {
-  const totalTokens = promptTokens + completionTokens;
+  const totalTokens = Math.max(0, promptTokens) + Math.max(0, completionTokens);
   const config = memoryStore.config;
   const multiplier = config.markupMultiplier || 5.0;
 
-  // Base pricing calculation per modality
+  // Read live base rate from pricing table when available
+  const findRate = (mod: string, fallback: number) => {
+    const found = memoryStore.pricing.find((p) => p.modality === mod);
+    return found && Number.isFinite(found.basePrice) ? found.basePrice : fallback;
+  };
+
   let baseCost = 0;
   if (modality === 'text' || modality === 'embedding') {
-    // 0.15 per 1M tokens base
-    baseCost = (totalTokens / 1_000_000) * 0.15;
+    baseCost = (totalTokens / 1_000_000) * findRate('text', 0.15);
   } else if (modality === 'image') {
-    baseCost = 0.02; // 0.02 base per image
+    baseCost = findRate('image', 0.02);
   } else if (modality === 'video') {
-    baseCost = 0.05 * 5; // 5 seconds default
+    baseCost = findRate('video', 0.05) * 5;
   } else if (modality === 'voice') {
-    baseCost = (totalTokens / 1_000) * 0.015;
+    baseCost = (totalTokens / 1_000) * findRate('voice', 0.015);
   }
 
-  const markedUpCost = baseCost * multiplier; // 5x pricing rule
-
+  const markedUpCost = baseCost * multiplier;
   let chargedFrom: 'free' | 'paid' | 'bypassed' = 'bypassed';
 
-  if (!config.paywallBypassEnabled) {
-    // Deduct from free tokens first, then paid tokens
-    if (memoryStore.balance.freeTokens >= totalTokens) {
-      memoryStore.balance.freeTokens -= totalTokens;
-      memoryStore.balance.freeTokensUsed += totalTokens;
-      chargedFrom = 'free';
-    } else if (memoryStore.balance.freeTokens > 0) {
-      const remainingNeed = totalTokens - memoryStore.balance.freeTokens;
-      memoryStore.balance.freeTokensUsed += memoryStore.balance.freeTokens;
-      memoryStore.balance.freeTokens = 0;
+  if (memoryStore.balance.freeTokens >= totalTokens) {
+    memoryStore.balance.freeTokens -= totalTokens;
+    memoryStore.balance.freeTokensUsed += totalTokens;
+    chargedFrom = 'free';
+  } else if (memoryStore.balance.freeTokens > 0) {
+    const remainingNeed = totalTokens - memoryStore.balance.freeTokens;
+    memoryStore.balance.freeTokensUsed += memoryStore.balance.freeTokens;
+    memoryStore.balance.freeTokens = 0;
 
-      if (memoryStore.balance.paidTokens >= remainingNeed) {
-        memoryStore.balance.paidTokens -= remainingNeed;
-        memoryStore.balance.paidTokensUsed += remainingNeed;
-        chargedFrom = 'paid';
-      } else {
-        memoryStore.balance.paidTokensUsed += memoryStore.balance.paidTokens;
-        memoryStore.balance.paidTokens = 0;
-        chargedFrom = 'paid';
-      }
-    } else if (memoryStore.balance.paidTokens >= totalTokens) {
-      memoryStore.balance.paidTokens -= totalTokens;
-      memoryStore.balance.paidTokensUsed += totalTokens;
+    if (memoryStore.balance.paidTokens >= remainingNeed) {
+      memoryStore.balance.paidTokens -= remainingNeed;
+      memoryStore.balance.paidTokensUsed += remainingNeed;
       chargedFrom = 'paid';
+    } else if (config.paywallBypassEnabled) {
+      memoryStore.balance.paidTokensUsed += memoryStore.balance.paidTokens;
+      memoryStore.balance.paidTokens = 0;
+      chargedFrom = 'bypassed';
     } else {
+      memoryStore.balance.paidTokensUsed += memoryStore.balance.paidTokens;
       memoryStore.balance.paidTokens = 0;
       chargedFrom = 'paid';
     }
+  } else if (memoryStore.balance.paidTokens >= totalTokens) {
+    memoryStore.balance.paidTokens -= totalTokens;
+    memoryStore.balance.paidTokensUsed += totalTokens;
+    chargedFrom = 'paid';
   } else {
-    // Paywall bypassed: track usage without locking
-    if (memoryStore.balance.freeTokens >= totalTokens) {
-      memoryStore.balance.freeTokens -= totalTokens;
-      memoryStore.balance.freeTokensUsed += totalTokens;
-      chargedFrom = 'free';
-    } else if (memoryStore.balance.paidTokens >= totalTokens) {
-      memoryStore.balance.paidTokens -= totalTokens;
-      memoryStore.balance.paidTokensUsed += totalTokens;
-      chargedFrom = 'paid';
-    } else {
-      chargedFrom = 'bypassed';
-    }
+    chargedFrom = config.paywallBypassEnabled ? 'bypassed' : 'paid';
   }
 
   memoryStore.balance.totalTokensUsed += totalTokens;
@@ -318,13 +384,23 @@ export async function adjustBalance(freeTokens: number, paidTokens: number): Pro
 }
 
 export function getPricing(): ModalityPricing[] {
-  return [...memoryStore.pricing];
+  const multiplier = memoryStore.config.markupMultiplier || 5.0;
+  return memoryStore.pricing.map((p) => ({
+    ...p,
+    markupMultiplier: multiplier,
+    calculatedPrice: p.basePrice * multiplier,
+  }));
 }
 
 export async function updatePricing(pricing: ModalityPricing[]): Promise<ModalityPricing[]> {
-  memoryStore.pricing = pricing;
+  const multiplier = memoryStore.config.markupMultiplier || 5.0;
+  memoryStore.pricing = pricing.map((p) => ({
+    ...p,
+    markupMultiplier: multiplier,
+    calculatedPrice: Number(p.basePrice) * multiplier,
+  }));
   await persistKey('pricing', memoryStore.pricing);
-  return memoryStore.pricing;
+  return getPricing();
 }
 
 export function getApiKeys(): GatewayApiKey[] {
@@ -332,7 +408,6 @@ export function getApiKeys(): GatewayApiKey[] {
 }
 
 export async function createApiKey(name: string): Promise<GatewayApiKey> {
-  // Generate standard 51-char OpenAI format key: sk-...
   const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let rand = '';
   for (let i = 0; i < 48; i++) {
@@ -351,6 +426,12 @@ export async function createApiKey(name: string): Promise<GatewayApiKey> {
   memoryStore.apiKeys.unshift(newKey);
   await persistKey('apiKeys', memoryStore.apiKeys);
   return newKey;
+}
+
+export function isValidApiKey(providedKey: string): boolean {
+  if (!providedKey) return false;
+  const clean = providedKey.replace(/^Bearer\s+/i, '').trim();
+  return memoryStore.apiKeys.some((k) => k.key === clean && k.isActive);
 }
 
 export function validateAndRecordApiKey(providedKey: string): { valid: boolean; keyObj?: GatewayApiKey } {

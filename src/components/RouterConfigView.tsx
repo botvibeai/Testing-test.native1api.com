@@ -38,6 +38,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
   const [keyLocking, setKeyLocking] = useState<boolean>(false);
   const [keyLockedSuccess, setKeyLockedSuccess] = useState<boolean>(false);
+  const [keyLockError, setKeyLockError] = useState<string | null>(null);
 
   const [dbInput, setDbInput] = useState<string>(config.databaseUrl || '');
   const [testingDb, setTestingDb] = useState<boolean>(false);
@@ -60,6 +61,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
   const handleLockInKey = async (overrideKey?: string) => {
     setKeyLocking(true);
     setKeyLockedSuccess(false);
+    setKeyLockError(null);
     const keyToLock = (overrideKey !== undefined ? overrideKey : apiKeyInput).trim();
 
     try {
@@ -72,7 +74,6 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to lock key');
 
-      // Also persist in local storage as client safeguard
       if (keyToLock) {
         localStorage.setItem('n1_locked_upstream_key', keyToLock);
       } else {
@@ -84,7 +85,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
       setTimeout(() => setKeyLockedSuccess(false), 3000);
       onRefreshMetrics();
     } catch (err: any) {
-      alert(`Error locking key: ${err.message}`);
+      setKeyLockError(err.message || 'Failed to lock key');
     } finally {
       setKeyLocking(false);
     }
@@ -98,10 +99,10 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
       const res = await fetch('/api/upstream/models');
       const data = await res.json();
       if (data.success && data.models?.length > 0) {
-        setModelDiscoveryMsg(`Discovered ${data.models.length} live models from upstream unified endpoint!`);
+        setModelDiscoveryMsg(`Discovered ${data.models.length} live models from ${data.targetUrl} (${data.latencyMs}ms)!`);
         onRefreshMetrics();
       } else {
-        setModelDiscoveryMsg(`Notice: ${data.error || 'Using universal 30+ model catalog'}`);
+        setModelDiscoveryMsg(`Error (${data.statusCode || res.status}): ${data.error || 'No models returned from upstream'}`);
       }
     } catch (err: any) {
       setModelDiscoveryMsg(`Discovery notice: ${err.message}`);
@@ -178,7 +179,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Lock in your apinex.bond or native1api key to hit all models through the unified smart gateway.
+                Lock in your api.apinex.bond supplier API key to forward all models through this middleman gateway.
               </p>
             </div>
           </div>
@@ -193,7 +194,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
 
         <div className="space-y-3">
           <label className="block text-xs font-semibold text-slate-300">
-            Upstream API Key (e.g., apinex.bond or native1api master key)
+            Upstream Supplier API Key (api.apinex.bond)
           </label>
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
@@ -201,7 +202,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
                 type={showApiKey ? 'text' : 'password'}
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="sk-apinex-... or sk-native1-..."
+                placeholder="sk-... (from api.apinex.bond)"
                 className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               />
               <button
@@ -255,8 +256,13 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
             )}
           </div>
           <p className="text-[11px] text-slate-400">
-            Once locked in, this key is securely held on the backend and forwarded with all requests sent to apinex.bond / test.native1api.com.
+            Once locked in, this supplier key stays on the backend and authenticates every request forwarded to <code className="text-cyan-400 font-mono">{formData.primaryUpstreamUrl}</code>.
           </p>
+          {keyLockError && (
+            <div className="text-xs font-mono text-rose-300 bg-rose-500/10 p-2.5 rounded-lg border border-rose-500/30">
+              {keyLockError}
+            </div>
+          )}
         </div>
 
         {/* Live Model Discovery from Apinex single unified endpoint */}
@@ -313,17 +319,15 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
                 Active Routing Mode
               </label>
               <select
-                value={formData.activeTarget}
+                value={formData.activeTarget === 'mock_simulation' ? 'mock_simulation' : 'primary'}
                 onChange={(e) => setFormData({ ...formData, activeTarget: e.target.value as any })}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               >
-                <option value="smart_failover">Smart Failover (test.native1api.com &rarr; apinex.bond)</option>
-                <option value="test">Direct Test: test.native1api.com</option>
-                <option value="primary">Direct Primary: apinex.bond</option>
-                <option value="mock_simulation">Local Simulation (Instant Mock Test)</option>
+                <option value="primary">Live Middleman Proxy (api.apinex.bond/v1)</option>
+                <option value="mock_simulation">Offline Simulation (No Upstream Calls)</option>
               </select>
               <p className="text-[11px] text-slate-500 mt-1">
-                Smart Failover tests your custom endpoint first and automatically falls back if unavailable.
+                Live mode forwards every request and /v1/models call straight to your supplier with zero fake fallbacks.
               </p>
             </div>
 
@@ -345,29 +349,14 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
                 <span className="absolute right-3.5 top-2.5 text-xs text-amber-400 font-bold">x Price</span>
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
-                Multiplies apinex.bond base prices by 5x across all text, image, video, and voice calls.
+                Multiplies supplier base prices by 5x across all text, image, video, and voice calls.
               </p>
             </div>
 
-            {/* Test Base URL */}
+            {/* Supplier Upstream Base URL */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Test Endpoint URL (test.native1api.com)
-              </label>
-              <input
-                type="text"
-                value={formData.testBaseUrl}
-                onChange={(e) => setFormData({ ...formData, testBaseUrl: e.target.value })}
-                placeholder="https://test.native1api.com"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                required
-              />
-            </div>
-
-            {/* Primary Upstream Base URL */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Primary Upstream URL (api.apinex.bond/v1)
+                Supplier Upstream URL (api.apinex.bond/v1)
               </label>
               <input
                 type="text"
@@ -379,18 +368,42 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
               />
             </div>
 
-            {/* Production Native1API URL */}
+            {/* This Gateway's Public URL */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Production Base API URL (native1api.com/v1)
+                This Gateway Public URL (test.native1api.com)
               </label>
               <input
                 type="text"
-                value={formData.prodBaseUrl}
-                onChange={(e) => setFormData({ ...formData, prodBaseUrl: e.target.value })}
-                placeholder="https://native1api.com/v1"
+                value={formData.testBaseUrl}
+                onChange={(e) => setFormData({ ...formData, testBaseUrl: e.target.value })}
+                placeholder="https://test.native1api.com"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                required
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Clients call {formData.testBaseUrl.replace(/\/+$/, '')}/v1 — the gateway never proxies to itself.
+              </p>
+            </div>
+
+            {/* Upstream Request Timeout */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Upstream Request Timeout (ms)
+              </label>
+              <input
+                type="number"
+                step="1000"
+                min="1000"
+                max="120000"
+                value={formData.timeoutMs}
+                onChange={(e) => setFormData({ ...formData, timeoutMs: parseInt(e.target.value, 10) || 15000 })}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                required
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Hard cut-off ({((formData.timeoutMs || 15000) / 1000).toFixed(0)}s) so bad requests fail cleanly with HTTP 504 instead of hanging.
+              </p>
             </div>
 
             {/* Paywall Bypass */}

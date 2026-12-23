@@ -10,13 +10,14 @@ import {
   getApiKeys,
   createApiKey,
   deleteApiKey,
+  isValidApiKey,
   getLogs,
   clearLogs,
   initDatabase,
   getDbStatus,
   lockApiKey,
 } from './db';
-import { processRouterRequest, getAvailableModelsList, fetchLiveUpstreamModels } from './router-engine';
+import { processRouterRequest, fetchLiveUpstreamModels, resolveUpstreamApiKey } from './router-engine';
 
 export const apiRouter = Router();
 
@@ -27,13 +28,55 @@ const REQUIRED_PASSWORD = 'Brylancl#1';
 // In-memory active session tokens
 const activeSessions = new Set<string>();
 
-// Middleware to verify admin session
+function getBearerToken(req: Request): string {
+  const auth = req.headers['authorization'];
+  if (typeof auth !== 'string') return '';
+  return auth.replace(/^Bearer\s+/i, '').trim();
+}
+
+// Middleware: admin session only (mutating/config routes)
 function requireAuth(req: Request, res: Response, next: () => void) {
   const token = req.cookies?.n1_session || req.headers['x-session-token'];
   if (token && activeSessions.has(token as string)) {
     return next();
   }
   return res.status(401).json({ error: 'Unauthorized: Gateway locked. Please sign in with michael@native1api.com' });
+}
+
+// Middleware: admin session OR valid Gateway API key (read-only pricing/balance/models routes)
+function requireAuthOrApiKey(req: Request, res: Response, next: () => void) {
+  const sessionToken = req.cookies?.n1_session || req.headers['x-session-token'];
+  if (sessionToken && activeSessions.has(sessionToken as string)) {
+    return next();
+  }
+  const apiKey = getBearerToken(req);
+  if (apiKey && isValidApiKey(apiKey)) {
+    return next();
+  }
+  return res.status(401).json({
+    error: 'Unauthorized: Sign in with michael@native1api.com or pass a valid Gateway API key via Authorization: Bearer <key>.',
+  });
+}
+
+// Enforce client Gateway API key on /v1/* endpoints
+function verifyGatewayClientKey(req: Request, res: Response): boolean {
+  const apiKeys = getApiKeys();
+  const provided = getBearerToken(req);
+
+  // Require a valid active Gateway key whenever keys exist
+  if (apiKeys.some((k) => k.isActive)) {
+    if (!provided || !isValidApiKey(provided)) {
+      res.status(401).json({
+        error: {
+          message: 'Invalid or missing Gateway API key. Create a key in the dashboard and send it as Authorization: Bearer sk-...',
+          type: 'invalid_api_key',
+          code: 401,
+        },
+      });
+      return false;
+    }
+  }
+  return true;
 }
 
 // ---------------- AUTH ROUTES ----------------
@@ -55,7 +98,7 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
       user: {
         email: REQUIRED_EMAIL,
         role: 'admin',
-        name: 'Michael (Native1API Admin)',
+        name: 'Michael (Gateway Admin)',
       },
     });
   }
@@ -82,7 +125,7 @@ apiRouter.get('/auth/me', (req: Request, res: Response) => {
       user: {
         email: REQUIRED_EMAIL,
         role: 'admin',
-        name: 'Michael (Native1API Admin)',
+        name: 'Michael (Gateway Admin)',
       },
     });
   }
@@ -124,18 +167,18 @@ apiRouter.post('/config/lock-key', requireAuth, async (req: Request, res: Respon
   }
 });
 
-// Upstream Model Discovery from APInex unified endpoint
-apiRouter.get('/upstream/models', requireAuth, async (_req: Request, res: Response) => {
+// Live Upstream Model Discovery (accepts admin session OR Gateway API key)
+apiRouter.get('/upstream/models', requireAuthOrApiKey, async (_req: Request, res: Response) => {
   const config = getConfig();
   const result = await fetchLiveUpstreamModels(config);
   if (result.success && result.models.length > 0) {
     await updateConfig({ discoveredModels: result.models });
   }
-  res.json(result);
+  res.status(result.success ? 200 : result.statusCode).json(result);
 });
 
 // ---------------- BALANCE & TOKEN LEDGER ----------------
-apiRouter.get('/balance', requireAuth, (_req: Request, res: Response) => {
+apiRouter.get('/balance', requireAuthOrApiKey, (_req: Request, res: Response) => {
   res.json(getBalance());
 });
 
@@ -154,12 +197,15 @@ apiRouter.post('/balance/adjust', requireAuth, async (req: Request, res: Respons
 });
 
 // ---------------- PRICING ROUTES (5X MULTIPLIER) ----------------
-apiRouter.get('/pricing', requireAuth, (_req: Request, res: Response) => {
+apiRouter.get('/pricing', requireAuthOrApiKey, (_req: Request, res: Response) => {
   res.json(getPricing());
 });
 
 apiRouter.post('/pricing', requireAuth, async (req: Request, res: Response) => {
   try {
+    if (!Array.isArray(req.body)) {
+      return res.status(400).json({ error: 'Expected array of pricing rules' });
+    }
     const pricing = await updatePricing(req.body);
     res.json(pricing);
   } catch (err: any) {
@@ -205,57 +251,99 @@ apiRouter.post('/db/test', requireAuth, async (req: Request, res: Response) => {
   res.json(result);
 });
 
-// ---------------- OPENAI COMPATIBLE ENDPOINT HANDLERS ----------------
+// ---------------- OPENAI COMPATIBLE GATEWAY ENDPOINT HANDLERS ----------------
 export async function handleOpenAIChatCompletions(req: Request, res: Response) {
+  if (!verifyGatewayClientKey(req, res)) return;
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  });
+
   try {
     const result = await processRouterRequest({
       endpoint: '/v1/chat/completions',
       method: req.method,
       headers: req.headers as Record<string, string>,
       body: req.body,
+      abortSignal: abortController.signal,
     });
+
+    for (const [k, v] of Object.entries(result.headers)) {
+      res.setHeader(k, v);
+    }
 
     if (result.isStream && result.streamIterator) {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
-      for (const [k, v] of Object.entries(result.headers)) {
-        res.setHeader(k, v);
-      }
+      res.status(result.statusCode);
 
       for await (const chunk of result.streamIterator) {
+        if (res.writableEnded) break;
         res.write(chunk);
       }
-      return res.end();
+      if (!res.writableEnded) res.end();
+      return;
     }
 
-    for (const [k, v] of Object.entries(result.headers)) {
-      res.setHeader(k, v);
-    }
     return res.status(result.statusCode).json(result.data);
   } catch (err: any) {
     console.error('Chat completions proxy error:', err);
-    return res.status(500).json({ error: { message: err.message, type: 'router_error' } });
+    if (!res.headersSent) {
+      return res.status(500).json({ error: { message: err.message, type: 'router_error' } });
+    }
+    res.end();
   }
 }
 
-export function handleOpenAIModels(_req: Request, res: Response) {
+export async function handleOpenAIModels(req: Request, res: Response) {
+  if (!verifyGatewayClientKey(req, res)) return;
+
   const config = getConfig();
-  res.json(getAvailableModelsList(config.discoveredModels));
+  const result = await fetchLiveUpstreamModels(config);
+
+  res.setHeader('X-Native1-Upstream', config.primaryUpstreamUrl);
+  res.setHeader('X-Native1-Upstream-Status', String(result.statusCode));
+  res.setHeader('X-Native1-Latency-Ms', String(result.latencyMs));
+  res.setHeader('X-Native1-Upstream-Key-Configured', String(Boolean(resolveUpstreamApiKey(config))));
+
+  if (result.success && result.models.length > 0) {
+    await updateConfig({ discoveredModels: result.models });
+  }
+
+  return res.status(result.statusCode).json(result.data);
 }
 
 export async function handleOpenAIGeneric(endpoint: string, req: Request, res: Response) {
+  if (!verifyGatewayClientKey(req, res)) return;
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  });
+
   try {
     const result = await processRouterRequest({
       endpoint,
       method: req.method,
       headers: req.headers as Record<string, string>,
       body: req.body,
+      abortSignal: abortController.signal,
     });
 
     for (const [k, v] of Object.entries(result.headers)) {
       res.setHeader(k, v);
     }
+
+    if (result.rawBuffer) {
+      return res.status(result.statusCode).send(result.rawBuffer);
+    }
+
     return res.status(result.statusCode).json(result.data);
   } catch (err: any) {
     return res.status(500).json({ error: { message: err.message, type: 'router_error' } });

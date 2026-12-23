@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Play,
   Copy,
@@ -50,17 +50,22 @@ export const Playground: React.FC<PlaygroundProps> = ({
   const [upstreamKeyInput, setUpstreamKeyInput] = useState<string>(config.upstreamApiKey || '');
   const [lockingKey, setLockingKey] = useState<boolean>(false);
   const [keyLockMsg, setKeyLockMsg] = useState<string | null>(null);
+  const [keyLockErr, setKeyLockErr] = useState<string | null>(null);
 
   // New key creation state
   const [newKeyLabel, setNewKeyLabel] = useState<string>('');
   const [generatingKey, setGeneratingKey] = useState<boolean>(false);
 
-  const baseApiUrl = 'https://native1api.com/v1';
-  const testApiUrl = 'https://test.native1api.com/v1';
+  useEffect(() => {
+    setUpstreamKeyInput(config.upstreamApiKey || '');
+  }, [config.upstreamApiKey]);
+
+  const gatewayApiUrl = `${(config.testBaseUrl || 'https://test.native1api.com').replace(/\/+$/, '')}/v1`;
+  const supplierApiUrl = config.primaryUpstreamUrl || 'https://api.apinex.bond/v1';
   const isUpstreamLocked = Boolean(config.upstreamApiKey && config.upstreamApiKey.trim());
   const upstreamFingerprint = isUpstreamLocked
     ? `${config.upstreamApiKey.slice(0, 8)}...${config.upstreamApiKey.slice(-4)}`
-    : 'None (Simulation)';
+    : 'Not Locked';
 
   const activeGatewayKey = apiKeys[0]?.key || 'sk-your-generated-key-here';
 
@@ -69,6 +74,7 @@ export const Playground: React.FC<PlaygroundProps> = ({
     if (e) e.preventDefault();
     setLockingKey(true);
     setKeyLockMsg(null);
+    setKeyLockErr(null);
     try {
       const res = await fetch('/api/config/lock-key', {
         method: 'POST',
@@ -76,14 +82,15 @@ export const Playground: React.FC<PlaygroundProps> = ({
         body: JSON.stringify({ apiKey: upstreamKeyInput.trim() }),
       });
       const data = await res.json();
-      if (data.success) {
-        localStorage.setItem('n1_locked_upstream_key', upstreamKeyInput.trim());
-        setKeyLockMsg('Upstream Apinex Key Locked In!');
-        setTimeout(() => setKeyLockMsg(null), 3000);
-        onRefreshMetrics();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to lock key');
       }
+      localStorage.setItem('n1_locked_upstream_key', upstreamKeyInput.trim());
+      setKeyLockMsg('Upstream Supplier Key Locked In!');
+      setTimeout(() => setKeyLockMsg(null), 3000);
+      onRefreshMetrics();
     } catch (err: any) {
-      alert(`Failed to lock key: ${err.message}`);
+      setKeyLockErr(err.message || 'Failed to lock key');
     } finally {
       setLockingKey(false);
     }
@@ -146,21 +153,50 @@ export const Playground: React.FC<PlaygroundProps> = ({
         setResponseOutput(JSON.stringify(data, null, 2));
         const latency = Math.round(performance.now() - startTime);
 
-        setLastUsage({
-          latency,
-          model: effectiveModel,
-          promptTokens: data?.usage?.prompt_tokens || Math.ceil(userPrompt.length / 4),
-          completionTokens: data?.usage?.completion_tokens || 40,
-          tokens: data?.usage?.total_tokens || 50,
-          markedUpCost: (((data?.usage?.total_tokens || 50) / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
-          chargedFrom: res.headers.get('x-native1-charged-from') || 'free',
-        });
+        if (res.ok) {
+          const totalTokens = data?.usage?.total_tokens ?? 0;
+          setLastUsage({
+            status: res.status,
+            latency,
+            model: data?.model || effectiveModel,
+            promptTokens: data?.usage?.prompt_tokens ?? 0,
+            completionTokens: data?.usage?.completion_tokens ?? 0,
+            tokens: totalTokens,
+            markedUpCost: ((totalTokens / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
+            chargedFrom: res.headers.get('x-native1-charged-from') || 'free',
+          });
+        } else {
+          setLastUsage({
+            status: res.status,
+            latency,
+            model: effectiveModel,
+            tokens: 0,
+            markedUpCost: 0,
+            chargedFrom: 'not billed',
+          });
+        }
       } else {
         const res = await fetch('/v1/chat/completions', {
           method: 'POST',
           headers,
           body: JSON.stringify(payload),
         });
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('text/event-stream')) {
+          const data = await res.json().catch(async () => ({ raw: await res.text() }));
+          setResponseOutput(JSON.stringify(data, null, 2));
+          setLastUsage({
+            status: res.status,
+            latency: Math.round(performance.now() - startTime),
+            model: effectiveModel,
+            tokens: 0,
+            markedUpCost: 0,
+            chargedFrom: res.ok ? (res.headers.get('x-native1-charged-from') || 'free') : 'not billed',
+          });
+          onRefreshMetrics();
+          return;
+        }
 
         if (!res.body) throw new Error('No stream body returned');
 
@@ -186,22 +222,22 @@ export const Playground: React.FC<PlaygroundProps> = ({
               } catch {
                 // partial chunk
               }
-            } else if (!trimmed.startsWith('data:') && trimmed.length > 0 && !accumulated) {
-              accumulated += trimmed + '\n';
-              setResponseOutput(accumulated);
             }
           }
         }
 
         const latency = Math.round(performance.now() - startTime);
-        const approxTokens = Math.max(15, Math.ceil(accumulated.length / 4));
+        const approxPrompt = Math.ceil(userPrompt.length / 4);
+        const approxCompletion = Math.ceil(accumulated.length / 4);
+        const total = approxPrompt + approxCompletion;
         setLastUsage({
+          status: res.status,
           latency,
           model: effectiveModel,
-          promptTokens: Math.ceil(userPrompt.length / 4),
-          completionTokens: approxTokens,
-          tokens: approxTokens + 10,
-          markedUpCost: (((approxTokens + 10) / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
+          promptTokens: approxPrompt,
+          completionTokens: approxCompletion,
+          tokens: total,
+          markedUpCost: ((total / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
           chargedFrom: res.headers.get('x-native1-charged-from') || 'free',
         });
       }
@@ -232,12 +268,12 @@ export const Playground: React.FC<PlaygroundProps> = ({
                   </span>
                 ) : (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    NOT LOCKED (SIMULATION MODE)
+                    NOT LOCKED (KEY REQUIRED)
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                The middleman forwards all incoming requests to <code className="text-cyan-400 font-mono">https://api.apinex.bond/v1</code> using this key.
+                The middleman forwards all incoming requests to <code className="text-cyan-400 font-mono">{supplierApiUrl}</code> using this key.
               </p>
             </div>
           </div>
@@ -265,6 +301,11 @@ export const Playground: React.FC<PlaygroundProps> = ({
         {keyLockMsg && (
           <div className="mt-3 text-xs font-mono text-emerald-400 bg-emerald-500/10 p-2 rounded-lg border border-emerald-500/20">
             {keyLockMsg}
+          </div>
+        )}
+        {keyLockErr && (
+          <div className="mt-3 text-xs font-mono text-rose-300 bg-rose-500/10 p-2 rounded-lg border border-rose-500/30">
+            {keyLockErr}
           </div>
         )}
       </div>
@@ -347,12 +388,10 @@ export const Playground: React.FC<PlaygroundProps> = ({
         {/* Quick Connection Snippet */}
         <div className="mt-3 pt-3 border-t border-slate-800/60 flex flex-col md:flex-row md:items-center justify-between gap-2 text-xs text-slate-400">
           <div className="font-mono">
-            <span className="text-slate-500">Base API URL: </span>
-            <span className="text-cyan-400 font-bold">{baseApiUrl}</span>
-            <span className="text-slate-500"> (Test: </span>
-            <span className="text-indigo-400">{testApiUrl}</span>
-            <span className="text-slate-500">) | Endpoint: </span>
-            <span className="text-cyan-400 font-bold">/chat/completions</span>
+            <span className="text-slate-500">Gateway Base URL: </span>
+            <span className="text-indigo-400 font-bold">{gatewayApiUrl}</span>
+            <span className="text-slate-500"> &rarr; Supplier: </span>
+            <span className="text-cyan-400 font-bold">{supplierApiUrl}</span>
           </div>
           <span className="text-[11px] text-slate-500">
             Pass <code className="text-indigo-300">Authorization: Bearer &lt;key&gt;</code> with any model!
@@ -484,7 +523,13 @@ export const Playground: React.FC<PlaygroundProps> = ({
           </pre>
 
           {lastUsage && (
-            <div className="pt-3 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+            <div className="pt-3 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
+              <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                <span className="text-slate-500 block">HTTP</span>
+                <span className={`font-bold ${lastUsage.status >= 400 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                  {lastUsage.status || 200}
+                </span>
+              </div>
               <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
                 <span className="text-slate-500 block">Latency</span>
                 <span className="text-cyan-400 font-bold">{lastUsage.latency} ms</span>

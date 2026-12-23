@@ -33,7 +33,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   primaryUpstreamUrl: 'https://api.apinex.bond/v1',
   testBaseUrl: 'https://test.native1api.com',
   prodBaseUrl: 'https://test.native1api.com/v1',
-  activeTarget: 'smart_failover',
+  activeTarget: 'primary',
   upstreamApiKey: '',
   native1ApiKey: '',
   paywallBypassEnabled: true,

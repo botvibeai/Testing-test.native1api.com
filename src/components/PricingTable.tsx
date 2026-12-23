@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   DollarSign,
   FileText,
@@ -25,6 +25,10 @@ export const PricingTable: React.FC<PricingTableProps> = ({
   const [items, setItems] = useState<ModalityPricing[]>([...pricing]);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    setItems([...pricing]);
+  }, [pricing]);
 
   const getIcon = (modality: string) => {
     switch (modality) {

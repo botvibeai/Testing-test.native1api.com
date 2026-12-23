@@ -53,7 +53,7 @@ export const Header: React.FC<HeaderProps> = ({
               <span>•</span>
               <span className="text-slate-300 flex items-center gap-1">
                 <Server className="w-3 h-3 text-cyan-400" />
-                Target: {config.activeTarget === 'test' ? 'test.native1api.com' : config.activeTarget === 'primary' ? 'api.apinex.bond/v1' : 'Smart Failover'}
+                Supplier: {config.activeTarget === 'mock_simulation' ? 'Offline Simulation' : config.primaryUpstreamUrl.replace(/^https?:\/\//, '')}
               </span>
             </div>
           </div>

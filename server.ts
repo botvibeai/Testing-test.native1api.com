@@ -11,7 +11,8 @@ import {
   handleOpenAIModels,
   handleOpenAIGeneric,
 } from './server/routes';
-import { initDatabase } from './server/db';
+import { initDatabase, getConfig } from './server/db';
+import { resolveUpstreamApiKey } from './server/router-engine';
 
 dotenv.config();
 
@@ -36,6 +37,7 @@ initDatabase().catch((err) => {
 // Mount OpenAI-compatible Gateway Endpoints (both `/v1/*` and `/api/v1/*`)
 const mountOpenAIEndpoints = (prefix: string) => {
   app.post(`${prefix}/chat/completions`, handleOpenAIChatCompletions);
+  app.post(`${prefix}/completions`, (req, res) => handleOpenAIGeneric('/v1/completions', req, res));
   app.get(`${prefix}/models`, handleOpenAIModels);
   app.post(`${prefix}/embeddings`, (req, res) => handleOpenAIGeneric('/v1/embeddings', req, res));
   app.post(`${prefix}/images/generations`, (req, res) => handleOpenAIGeneric('/v1/images/generations', req, res));
@@ -49,14 +51,19 @@ mountOpenAIEndpoints('/api/v1');
 // Mount Admin Management APIs
 app.use('/api', apiRouter);
 
-// Health check endpoint
+// Health check endpoint (reads live normalized config, never leaks secrets)
 app.get('/health', (_req, res) => {
+  const config = getConfig();
   res.json({
     status: 'ok',
-    gateway: 'Native1API Smart Router',
-    upstream: 'https://apinex.bond',
-    testEndpoint: 'https://test.native1api.com',
-    bypassActive: true,
+    gateway: 'Test Native1API Smart Router',
+    upstream: config.primaryUpstreamUrl,
+    gatewayUrl: config.testBaseUrl,
+    activeTarget: config.activeTarget,
+    markupMultiplier: config.markupMultiplier,
+    timeoutMs: config.timeoutMs,
+    upstreamKeyConfigured: Boolean(resolveUpstreamApiKey(config)),
+    bypassActive: config.paywallBypassEnabled,
   });
 });
 
@@ -78,10 +85,13 @@ async function startServer() {
     }
   }
 
+  const config = getConfig();
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 Native1API Smart Router running on http://0.0.0.0:${PORT}`);
-    console.log(`   - Gateway Endpoint: http://0.0.0.0:${PORT}/v1/chat/completions`);
-    console.log(`   - Gated Access: michael@native1api.com`);
+    console.log(`Smart Router running on http://0.0.0.0:${PORT}`);
+    console.log(`   - Gateway Public URL: ${config.testBaseUrl}`);
+    console.log(`   - Supplier Upstream:  ${config.primaryUpstreamUrl}`);
+    console.log(`   - Timeout Cut-Off:    ${config.timeoutMs}ms`);
+    console.log(`   - Markup Multiplier:  ${config.markupMultiplier}x`);
   });
 }
 
