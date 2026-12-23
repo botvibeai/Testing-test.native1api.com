@@ -1,0 +1,6 @@
+{
+  "name": "Native1API Smart Router & Testing Gateway",
+  "description": "High-performance OpenAI-compatible smart API router and testing gateway for Native1API with 5x pricing markup, paywall bypass, and token ledger management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,111 @@
+{
+  "config": {
+    "primaryUpstreamUrl": "https://apinex.bond",
+    "testBaseUrl": "https://test.native1api.com",
+    "prodBaseUrl": "https://native1api.com",
+    "activeTarget": "smart_failover",
+    "upstreamApiKey": "",
+    "native1ApiKey": "",
+    "paywallBypassEnabled": true,
+    "markupMultiplier": 5,
+    "databaseUrl": "",
+    "enableStream": true,
+    "timeoutMs": 30000
+  },
+  "balance": {
+    "freeTokens": 11999850,
+    "maxFreeTokens": 12000000,
+    "paidTokens": 5000000,
+    "maxPaidTokens": 5000000,
+    "totalTokensUsed": 150,
+    "freeTokensUsed": 150,
+    "paidTokensUsed": 0,
+    "baseCostTotal": 0.000022499999999999998,
+    "markedUpCostTotal": 0.0001125,
+    "lastUpdated": "2026-12-23T07:50:33.872Z"
+  },
+  "pricing": [
+    {
+      "modality": "text",
+      "name": "Text / Chat (per 1M tokens)",
+      "unit": "1M tokens",
+      "basePrice": 0.15,
+      "markupMultiplier": 5,
+      "calculatedPrice": 0.75
+    },
+    {
+      "modality": "image",
+      "name": "Image Generation (per image)",
+      "unit": "1 image",
+      "basePrice": 0.02,
+      "markupMultiplier": 5,
+      "calculatedPrice": 0.1
+    },
+    {
+      "modality": "video",
+      "name": "Video Generation (per second)",
+      "unit": "1 second",
+      "basePrice": 0.05,
+      "markupMultiplier": 5,
+      "calculatedPrice": 0.25
+    },
+    {
+      "modality": "voice",
+      "name": "Voice / Speech TTS (per 1k chars)",
+      "unit": "1k chars",
+      "basePrice": 0.015,
+      "markupMultiplier": 5,
+      "calculatedPrice": 0.075
+    }
+  ],
+  "apiKeys": [
+    {
+      "id": "key-default-admin",
+      "name": "Native1API Master Key",
+      "key": "sk-native1-master-bypass-639pozwc",
+      "createdAt": "2026-12-23T07:50:05.918Z",
+      "usageCount": 0,
+      "isActive": true
+    }
+  ],
+  "logs": [
+    {
+      "id": "log-mxzu26q9-gszh",
+      "timestamp": "2026-12-23T07:50:33.873Z",
+      "endpoint": "/v1/chat/completions",
+      "method": "POST",
+      "model": "gpt-4o",
+      "modality": "text",
+      "targetUrl": "https://test.native1api.com",
+      "promptTokens": 3,
+      "completionTokens": 63,
+      "totalTokens": 66,
+      "baseCost": 0.0000099,
+      "markedUpCost": 0.0000495,
+      "chargedFrom": "free",
+      "statusCode": 200,
+      "latencyMs": 3,
+      "requestPreview": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"Stream test\"}],\"stream\":true}",
+      "responsePreview": "{}"
+    },
+    {
+      "id": "log-mxzu1tly-z3fq",
+      "timestamp": "2026-12-23T07:50:16.870Z",
+      "endpoint": "/v1/chat/completions",
+      "method": "POST",
+      "model": "gpt-4o",
+      "modality": "text",
+      "targetUrl": "https://test.native1api.com",
+      "promptTokens": 12,
+      "completionTokens": 72,
+      "totalTokens": 84,
+      "baseCost": 0.0000126,
+      "markedUpCost": 0.000063,
+      "chargedFrom": "free",
+      "statusCode": 200,
+      "latencyMs": 1,
+      "requestPreview": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"Testing paywall bypass on test.native1api.com\"}],\"stream\":false}",
+      "responsePreview": "{\"id\":\"chatcmpl-n1-mxzu1tly-dlitn\",\"object\":\"chat.completion\",\"created\":1798012216,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"[Native1API Router Verified] Routing via Smart Gateway successfully bypassed paywall.\\nReceived message: \\\"Testing paywall bypass on test"
+    }
+  ]
+}
