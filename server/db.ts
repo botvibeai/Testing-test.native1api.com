@@ -7,9 +7,9 @@ const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_FILE = path.join(DATA_DIR, 'native1api_store.json');
 
 const DEFAULT_CONFIG: RouterConfig = {
-  primaryUpstreamUrl: process.env.APINEX_BASE_URL || 'https://apinex.bond',
+  primaryUpstreamUrl: process.env.APINEX_BASE_URL || 'https://api.apinex.bond/v1',
   testBaseUrl: process.env.TEST_NATIVE1_URL || 'https://test.native1api.com',
-  prodBaseUrl: process.env.NATIVE1_BASE_URL || 'https://native1api.com',
+  prodBaseUrl: process.env.NATIVE1_BASE_URL || 'https://test.native1api.com/v1',
   activeTarget: 'smart_failover',
   upstreamApiKey: process.env.UPSTREAM_API_KEY || '',
   native1ApiKey: '',
@@ -17,7 +17,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   markupMultiplier: 5.0, // 5x markup
   databaseUrl: process.env.DATABASE_URL || '',
   enableStream: true,
-  timeoutMs: 30000,
+  timeoutMs: 15000, // 15 seconds standard cut-off timeout
 };
 
 const DEFAULT_BALANCE: TokenBalance = {
@@ -72,6 +72,8 @@ let memoryStore: LocalStore = {
   logs: [],
 };
 
+const KEY_FILE = path.join(DATA_DIR, 'locked_upstream_key.txt');
+
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -96,12 +98,27 @@ function loadLocalFile() {
   } else {
     saveLocalFile();
   }
+
+  // Load locked upstream key from dedicated file if present
+  if (fs.existsSync(KEY_FILE)) {
+    try {
+      const lockedKey = fs.readFileSync(KEY_FILE, 'utf-8').trim();
+      if (lockedKey) {
+        memoryStore.config.upstreamApiKey = lockedKey;
+      }
+    } catch (err) {
+      console.warn('Failed to read KEY_FILE', err);
+    }
+  }
 }
 
 function saveLocalFile() {
   try {
     ensureDataDir();
     fs.writeFileSync(STORE_FILE, JSON.stringify(memoryStore, null, 2), 'utf-8');
+    if (memoryStore.config.upstreamApiKey) {
+      fs.writeFileSync(KEY_FILE, memoryStore.config.upstreamApiKey, 'utf-8');
+    }
   } catch (err) {
     console.error('Failed to write local store file', err);
   }
@@ -194,7 +211,13 @@ export function getConfig(): RouterConfig {
 export async function updateConfig(newConfig: Partial<RouterConfig>): Promise<RouterConfig> {
   memoryStore.config = { ...memoryStore.config, ...newConfig };
   await persistKey('config', memoryStore.config);
-  return memoryStore.config;
+  return { ...memoryStore.config };
+}
+
+export async function lockApiKey(apiKey: string): Promise<RouterConfig> {
+  memoryStore.config.upstreamApiKey = apiKey.trim();
+  await persistKey('config', memoryStore.config);
+  return { ...memoryStore.config };
 }
 
 export function getBalance(): TokenBalance {
@@ -309,10 +332,18 @@ export function getApiKeys(): GatewayApiKey[] {
 }
 
 export async function createApiKey(name: string): Promise<GatewayApiKey> {
+  // Generate standard 51-char OpenAI format key: sk-...
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let rand = '';
+  for (let i = 0; i < 48; i++) {
+    rand += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  const key = `sk-${rand}`;
+
   const newKey: GatewayApiKey = {
     id: 'key-' + Math.random().toString(36).substring(2, 9),
-    name: name || 'API Key',
-    key: 'sk-native1-' + Math.random().toString(36).substring(2, 14) + Math.random().toString(36).substring(2, 14),
+    name: name || `OpenAI Key ${memoryStore.apiKeys.length + 1}`,
+    key,
     createdAt: new Date().toISOString(),
     usageCount: 0,
     isActive: true,
@@ -320,6 +351,19 @@ export async function createApiKey(name: string): Promise<GatewayApiKey> {
   memoryStore.apiKeys.unshift(newKey);
   await persistKey('apiKeys', memoryStore.apiKeys);
   return newKey;
+}
+
+export function validateAndRecordApiKey(providedKey: string): { valid: boolean; keyObj?: GatewayApiKey } {
+  if (!providedKey) return { valid: false };
+  const clean = providedKey.replace(/^Bearer\s+/i, '').trim();
+  const found = memoryStore.apiKeys.find((k) => k.key === clean && k.isActive);
+  if (found) {
+    found.usageCount = (found.usageCount || 0) + 1;
+    found.lastUsedAt = new Date().toISOString();
+    persistKey('apiKeys', memoryStore.apiKeys).catch(() => {});
+    return { valid: true, keyObj: found };
+  }
+  return { valid: false };
 }
 
 export async function deleteApiKey(id: string): Promise<boolean> {

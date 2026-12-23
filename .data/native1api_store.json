@@ -1,10 +1,10 @@
 {
   "config": {
-    "primaryUpstreamUrl": "https://apinex.bond",
+    "primaryUpstreamUrl": "https://api.apinex.bond/v1",
     "testBaseUrl": "https://test.native1api.com",
-    "prodBaseUrl": "https://native1api.com",
+    "prodBaseUrl": "https://native1api.com/v1",
     "activeTarget": "smart_failover",
-    "upstreamApiKey": "",
+    "upstreamApiKey": "sk-apinex-test9876543210zyxwvu",
     "native1ApiKey": "",
     "paywallBypassEnabled": true,
     "markupMultiplier": 5,
@@ -13,16 +13,16 @@
     "timeoutMs": 30000
   },
   "balance": {
-    "freeTokens": 11999850,
-    "maxFreeTokens": 12000000,
+    "freeTokens": 11999516,
     "paidTokens": 5000000,
+    "lastUpdated": "2026-12-23T11:51:53.121Z",
+    "baseCostTotal": 0.00007259999999999999,
+    "maxFreeTokens": 12000000,
     "maxPaidTokens": 5000000,
-    "totalTokensUsed": 150,
-    "freeTokensUsed": 150,
+    "freeTokensUsed": 484,
     "paidTokensUsed": 0,
-    "baseCostTotal": 0.000022499999999999998,
-    "markedUpCostTotal": 0.0001125,
-    "lastUpdated": "2026-12-23T07:50:33.872Z"
+    "totalTokensUsed": 484,
+    "markedUpCostTotal": 0.000363
   },
   "pricing": [
     {
@@ -60,6 +60,15 @@
   ],
   "apiKeys": [
     {
+      "id": "key-ro5h45a",
+      "name": "Michael Test Key",
+      "key": "sk-SH9gvXLspiGF32YxLJS4L7wbICBYM5n4mnjlY4KNfYGS89n6",
+      "createdAt": "2026-12-23T11:51:45.345Z",
+      "usageCount": 1,
+      "isActive": true,
+      "lastUsedAt": "2026-12-23T11:51:53.067Z"
+    },
+    {
       "id": "key-default-admin",
       "name": "Native1API Master Key",
       "key": "sk-native1-master-bypass-639pozwc",
@@ -69,6 +78,26 @@
     }
   ],
   "logs": [
+    {
+      "id": "log-my02ojcj-ug67",
+      "timestamp": "2026-12-23T11:51:53.587Z",
+      "endpoint": "/v1/chat/completions",
+      "method": "POST",
+      "model": "claude-3-5-sonnet-20241022",
+      "modality": "text",
+      "targetUrl": "https://test.native1api.com",
+      "promptTokens": 15,
+      "completionTokens": 97,
+      "totalTokens": 112,
+      "baseCost": 0.0000168,
+      "markedUpCost": 0.000084,
+      "chargedFrom": "free",
+      "statusCode": 200,
+      "latencyMs": 521,
+      "requestPreview": "{\"model\":\"claude-3-5-sonnet-20241022\",\"messages\":[{\"role\":\"user\",\"content\":\"Testing custom model pass-through with created OpenAI key\"}],\"stream\":false}",
+      "responsePreview": "{\"id\":\"chatcmpl-n1-my02oizl-g1zp4\",\"object\":\"chat.completion\",\"created\":1798026713,\"model\":\"claude-3-5-sonnet-20241022\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"[Native1API Smart Router] Upstream verified via unified endpoint (https://apinex.bond).\\nTarget Model: claude-3-5-son",
+      "error": "fetch failed"
+    },
     {
       "id": "log-mxzu26q9-gszh",
       "timestamp": "2026-12-23T07:50:33.873Z",

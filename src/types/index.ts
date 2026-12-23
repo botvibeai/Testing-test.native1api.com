@@ -29,6 +29,15 @@ export interface RouterConfig {
   databaseUrl?: string;
   enableStream: boolean;
   timeoutMs: number;
+  discoveredModels?: string[];
+}
+
+export interface AvailableModelItem {
+  id: string;
+  name: string;
+  provider: string;
+  modality: 'text' | 'image' | 'video' | 'voice' | 'embedding';
+  description?: string;
 }
 
 export interface ModalityPricing {

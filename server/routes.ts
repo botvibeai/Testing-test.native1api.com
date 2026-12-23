@@ -14,8 +14,9 @@ import {
   clearLogs,
   initDatabase,
   getDbStatus,
+  lockApiKey,
 } from './db';
-import { processRouterRequest, getAvailableModelsList } from './router-engine';
+import { processRouterRequest, getAvailableModelsList, fetchLiveUpstreamModels } from './router-engine';
 
 export const apiRouter = Router();
 
@@ -100,6 +101,37 @@ apiRouter.post('/config', requireAuth, async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Dedicated Instant Key Lock-in
+apiRouter.post('/config/lock-key', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { apiKey } = req.body || {};
+    if (typeof apiKey !== 'string') {
+      return res.status(400).json({ error: 'apiKey string required' });
+    }
+    const cleanKey = apiKey.trim();
+    const updated = await lockApiKey(cleanKey);
+    return res.json({
+      success: true,
+      locked: Boolean(cleanKey),
+      keyLength: cleanKey.length,
+      keyFingerprint: cleanKey ? `${cleanKey.slice(0, 8)}...${cleanKey.slice(-4)}` : 'None',
+      config: updated,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upstream Model Discovery from APInex unified endpoint
+apiRouter.get('/upstream/models', requireAuth, async (_req: Request, res: Response) => {
+  const config = getConfig();
+  const result = await fetchLiveUpstreamModels(config);
+  if (result.success && result.models.length > 0) {
+    await updateConfig({ discoveredModels: result.models });
+  }
+  res.json(result);
 });
 
 // ---------------- BALANCE & TOKEN LEDGER ----------------
@@ -208,7 +240,8 @@ export async function handleOpenAIChatCompletions(req: Request, res: Response) {
 }
 
 export function handleOpenAIModels(_req: Request, res: Response) {
-  res.json(getAvailableModelsList());
+  const config = getConfig();
+  res.json(getAvailableModelsList(config.discoveredModels));
 }
 
 export async function handleOpenAIGeneric(endpoint: string, req: Request, res: Response) {

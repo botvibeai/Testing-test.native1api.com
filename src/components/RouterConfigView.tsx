@@ -1,15 +1,20 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Server,
   Database,
-  ShieldAlert,
   Save,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
   ExternalLink,
-  Layers,
   Zap,
+  Lock,
+  Unlock,
+  Key,
+  Eye,
+  EyeOff,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import type { RouterConfig } from '../types';
 
@@ -29,21 +34,96 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
   onRefreshMetrics,
 }) => {
   const [formData, setFormData] = useState<RouterConfig>({ ...config });
+  const [apiKeyInput, setApiKeyInput] = useState<string>(config.upstreamApiKey || '');
+  const [showApiKey, setShowApiKey] = useState<boolean>(false);
+  const [keyLocking, setKeyLocking] = useState<boolean>(false);
+  const [keyLockedSuccess, setKeyLockedSuccess] = useState<boolean>(false);
+
   const [dbInput, setDbInput] = useState<string>(config.databaseUrl || '');
   const [testingDb, setTestingDb] = useState<boolean>(false);
   const [dbTestResult, setDbTestResult] = useState<{ connected: boolean; message: string } | null>(null);
+
+  const [discoveringModels, setDiscoveringModels] = useState<boolean>(false);
+  const [modelDiscoveryMsg, setModelDiscoveryMsg] = useState<string | null>(null);
+
   const [saving, setSaving] = useState<boolean>(false);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
+
+  // Sync state when config updates from parent/backend
+  useEffect(() => {
+    setFormData({ ...config });
+    setApiKeyInput(config.upstreamApiKey || '');
+    setDbInput(config.databaseUrl || '');
+  }, [config]);
+
+  // Dedicated Lock In API Key Handler
+  const handleLockInKey = async (overrideKey?: string) => {
+    setKeyLocking(true);
+    setKeyLockedSuccess(false);
+    const keyToLock = (overrideKey !== undefined ? overrideKey : apiKeyInput).trim();
+
+    try {
+      const res = await fetch('/api/config/lock-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: keyToLock }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to lock key');
+
+      // Also persist in local storage as client safeguard
+      if (keyToLock) {
+        localStorage.setItem('n1_locked_upstream_key', keyToLock);
+      } else {
+        localStorage.removeItem('n1_locked_upstream_key');
+      }
+
+      setFormData((prev) => ({ ...prev, upstreamApiKey: keyToLock }));
+      setKeyLockedSuccess(true);
+      setTimeout(() => setKeyLockedSuccess(false), 3000);
+      onRefreshMetrics();
+    } catch (err: any) {
+      alert(`Error locking key: ${err.message}`);
+    } finally {
+      setKeyLocking(false);
+    }
+  };
+
+  // Discover live models from APInex unified endpoint
+  const handleDiscoverModels = async () => {
+    setDiscoveringModels(true);
+    setModelDiscoveryMsg(null);
+    try {
+      const res = await fetch('/api/upstream/models');
+      const data = await res.json();
+      if (data.success && data.models?.length > 0) {
+        setModelDiscoveryMsg(`Discovered ${data.models.length} live models from upstream unified endpoint!`);
+        onRefreshMetrics();
+      } else {
+        setModelDiscoveryMsg(`Notice: ${data.error || 'Using universal 30+ model catalog'}`);
+      }
+    } catch (err: any) {
+      setModelDiscoveryMsg(`Discovery notice: ${err.message}`);
+    } finally {
+      setDiscoveringModels(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaveSuccess(false);
     try {
+      const cleanKey = apiKeyInput.trim();
       await onUpdateConfig({
         ...formData,
+        upstreamApiKey: cleanKey,
         databaseUrl: dbInput.trim(),
       });
+      if (cleanKey) {
+        localStorage.setItem('n1_locked_upstream_key', cleanKey);
+      }
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
       onRefreshMetrics();
@@ -68,16 +148,151 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
     }
   };
 
+  const isKeyLocked = Boolean(formData.upstreamApiKey && formData.upstreamApiKey.trim());
+  const keyFingerprint = isKeyLocked
+    ? `${formData.upstreamApiKey.slice(0, 8)}...${formData.upstreamApiKey.slice(-4)}`
+    : 'None';
+
   return (
     <div className="space-y-6">
+      {/* 1. DEDICATED API KEY LOCK-IN CARD */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-indigo-950/40 border border-indigo-500/30 rounded-2xl p-6 shadow-xl relative overflow-hidden">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
+              <Key className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-bold text-white">Upstream API Key Lock-In</h3>
+                {isKeyLocked ? (
+                  <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                    <Lock className="w-3 h-3" />
+                    LOCKED &amp; PERSISTENT
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                    <Unlock className="w-3 h-3" />
+                    NOT LOCKED (SIMULATION MODE)
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Lock in your apinex.bond or native1api key to hit all models through the unified smart gateway.
+              </p>
+            </div>
+          </div>
+
+          {/* Fingerprint indicator */}
+          <div className="flex items-center gap-2">
+            <div className="bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 text-xs font-mono text-slate-300">
+              Active Key: <span className="text-indigo-400 font-bold">{keyFingerprint}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold text-slate-300">
+            Upstream API Key (e.g., apinex.bond or native1api master key)
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <input
+                type={showApiKey ? 'text' : 'password'}
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder="sk-apinex-... or sk-native1-..."
+                className="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              />
+              <button
+                type="button"
+                onClick={() => setShowApiKey(!showApiKey)}
+                className="absolute right-3 top-2.5 text-slate-400 hover:text-white transition"
+                title={showApiKey ? 'Hide key' : 'Show key'}
+              >
+                {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {/* Instant Lock-in Button */}
+            <button
+              type="button"
+              onClick={() => handleLockInKey()}
+              disabled={keyLocking}
+              className="px-5 py-2.5 rounded-xl font-medium text-xs text-white bg-indigo-600 hover:bg-indigo-500 transition shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              {keyLocking ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>Locking In...</span>
+                </>
+              ) : keyLockedSuccess ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Key Locked In!</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Lock In Key</span>
+                </>
+              )}
+            </button>
+
+            {/* Clear Button */}
+            {isKeyLocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  setApiKeyInput('');
+                  handleLockInKey('');
+                }}
+                className="px-3.5 py-2.5 rounded-xl text-xs text-rose-400 hover:text-white hover:bg-rose-500/20 border border-rose-500/30 transition"
+                title="Unlock and clear key"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Once locked in, this key is securely held on the backend and forwarded with all requests sent to apinex.bond / test.native1api.com.
+          </p>
+        </div>
+
+        {/* Live Model Discovery from Apinex single unified endpoint */}
+        <div className="mt-4 pt-4 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <Sparkles className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+            <span>
+              Apinex Unified Architecture: One single endpoint routes to all OpenAI, Claude, DeepSeek, Gemini, and open models.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleDiscoverModels}
+            disabled={discoveringModels}
+            className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 text-xs font-medium transition flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${discoveringModels ? 'animate-spin' : ''}`} />
+            <span>Fetch Models from Upstream</span>
+          </button>
+        </div>
+
+        {modelDiscoveryMsg && (
+          <div className="mt-2 text-xs font-mono text-cyan-300 bg-cyan-950/40 p-2.5 rounded-lg border border-cyan-800/50">
+            {modelDiscoveryMsg}
+          </div>
+        )}
+      </div>
+
+      {/* 2. MAIN ROUTER CONFIGURATION FORM */}
       <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Router Core Configuration */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
             <div>
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Server className="w-5 h-5 text-indigo-400" />
-                Smart Router &amp; Upstream Endpoints
+                Smart Router &amp; Endpoints Configuration
               </h3>
               <p className="text-xs text-slate-400 mt-1">
                 Configure primary, test, and failover endpoints modeled after APInexGate rules.
@@ -152,13 +367,13 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
             {/* Primary Upstream Base URL */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Primary Upstream URL (apinex.bond)
+                Primary Upstream URL (api.apinex.bond/v1)
               </label>
               <input
                 type="text"
                 value={formData.primaryUpstreamUrl}
                 onChange={(e) => setFormData({ ...formData, primaryUpstreamUrl: e.target.value })}
-                placeholder="https://apinex.bond"
+                placeholder="https://api.apinex.bond/v1"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 required
               />
@@ -167,56 +382,39 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
             {/* Production Native1API URL */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Production Gateway URL (native1api.com)
+                Production Base API URL (native1api.com/v1)
               </label>
               <input
                 type="text"
                 value={formData.prodBaseUrl}
                 onChange={(e) => setFormData({ ...formData, prodBaseUrl: e.target.value })}
-                placeholder="https://native1api.com"
+                placeholder="https://native1api.com/v1"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               />
             </div>
 
-            {/* Upstream API Key */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Upstream Provider API Key (Optional)
-              </label>
-              <input
-                type="password"
-                value={formData.upstreamApiKey}
-                onChange={(e) => setFormData({ ...formData, upstreamApiKey: e.target.value })}
-                placeholder="sk-apinex-..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
-            </div>
-          </div>
-
-          {/* Paywall Bypass Switch */}
-          <div className="pt-4 border-t border-slate-800 flex items-center justify-between p-4 rounded-xl bg-slate-950/60 border border-slate-800">
-            <div className="flex items-start gap-3">
-              <Zap className="w-5 h-5 text-amber-400 mt-0.5 flex-shrink-0" />
-              <div>
-                <span className="text-sm font-semibold text-white">Paywall Bypass Mode</span>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Allows michael@native1api.com to bypass paywall restrictions on Native1API.com for seamless testing.
-                </p>
+            {/* Paywall Bypass */}
+            <div className="flex flex-col justify-end">
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  <span className="text-xs font-semibold text-white">Paywall Bypass Mode</span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formData.paywallBypassEnabled}
+                    onChange={(e) => setFormData({ ...formData, paywallBypassEnabled: e.target.checked })}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500"></div>
+                </label>
               </div>
             </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={formData.paywallBypassEnabled}
-                onChange={(e) => setFormData({ ...formData, paywallBypassEnabled: e.target.checked })}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-            </label>
           </div>
         </div>
 
-        {/* Neon Database Persistence Configuration */}
+        {/* 3. NEON DATABASE PERSISTENCE CONFIGURATION */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
             <div>
@@ -310,7 +508,7 @@ export const RouterConfigView: React.FC<RouterConfigViewProps> = ({
             ) : (
               <>
                 <Save className="w-4 h-4" />
-                <span>Save Router Settings</span>
+                <span>Save All Router Settings</span>
               </>
             )}
           </button>

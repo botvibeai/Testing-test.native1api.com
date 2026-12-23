@@ -28,8 +28,9 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
   const [activeSnippetTab, setActiveSnippetTab] = useState<'curl' | 'python' | 'node'>('curl');
 
-  const appHost = window.location.origin;
-  const sampleKey = apiKeys[0]?.key || 'sk-native1-your-key-here';
+  const [selectedBaseUrl, setSelectedBaseUrl] = useState<'test' | 'apinex'>('test');
+  const targetBaseUrl = selectedBaseUrl === 'test' ? 'https://test.native1api.com/v1' : 'https://api.apinex.bond/v1';
+  const sampleKey = apiKeys[0]?.key || 'sk-your-generated-key-here';
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,29 +50,26 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
     setTimeout(() => setCopiedKeyId(null), 2000);
   };
 
-  const curlSnippet = `curl ${appHost}/v1/chat/completions \\
+  const curlSnippet = `curl ${targetBaseUrl}/chat/completions \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer ${sampleKey}" \\
   -d '{
     "model": "gpt-4o",
     "messages": [
-      {"role": "system", "content": "You are routed via Native1API Smart Router"},
-      {"role": "user", "content": "Test OpenAI compatibility and 5x billing rules"}
-    ],
-    "stream": false
+      {"role": "user", "content": "Hello via Native1API middleman!"}
+    ]
   }'`;
 
   const pythonSnippet = `import openai
 
 client = openai.OpenAI(
-    base_url="${appHost}/v1",
+    base_url="${targetBaseUrl}",
     api_key="${sampleKey}"
 )
 
 response = client.chat.completions.create(
     model="gpt-4o",
     messages=[
-        {"role": "system", "content": "Connected to Native1API Smart Router"},
         {"role": "user", "content": "Hello from Python SDK!"}
     ]
 )
@@ -81,7 +79,7 @@ print(response.choices[0].message.content)`;
   const nodeSnippet = `import OpenAI from 'openai';
 
 const openai = new OpenAI({
-  baseURL: '${appHost}/v1',
+  baseURL: '${targetBaseUrl}',
   apiKey: '${sampleKey}',
 });
 
@@ -203,13 +201,36 @@ run();`;
             </p>
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-            <button
-              onClick={() => setActiveSnippetTab('curl')}
-              className={`px-3 py-1 rounded-lg text-xs font-medium transition ${
-                activeSnippetTab === 'curl' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Endpoint Target Toggle */}
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-mono">
+              <button
+                type="button"
+                onClick={() => setSelectedBaseUrl('test')}
+                className={`px-2.5 py-1 rounded-lg transition ${
+                  selectedBaseUrl === 'test' ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                test.native1api.com/v1
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedBaseUrl('apinex')}
+                className={`px-2.5 py-1 rounded-lg transition ${
+                  selectedBaseUrl === 'apinex' ? 'bg-cyan-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                api.apinex.bond/v1
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setActiveSnippetTab('curl')}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition ${
+                  activeSnippetTab === 'curl' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
               cURL
             </button>
             <button
@@ -229,6 +250,7 @@ run();`;
               Node.js / TS
             </button>
           </div>
+         </div>
         </div>
 
         {/* Code Block */}

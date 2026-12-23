@@ -3,123 +3,142 @@ import {
   Play,
   Copy,
   Check,
-  Zap,
+  Plus,
+  Key,
+  Lock,
+  Unlock,
+  ShieldCheck,
+  Sparkles,
+  RefreshCw,
   Terminal,
   Activity,
   DollarSign,
   Clock,
-  Sparkles,
-  ChevronDown,
+  Trash2,
+  Code2,
 } from 'lucide-react';
-import type { RouterConfig, RequestLog } from '../types';
+import type { RouterConfig, GatewayApiKey } from '../types';
 
 interface PlaygroundProps {
   config: RouterConfig;
+  apiKeys: GatewayApiKey[];
   onRefreshMetrics: () => void;
+  onCreateApiKey: (name: string) => Promise<void>;
+  onDeleteApiKey: (id: string) => Promise<void>;
 }
 
-export const Playground: React.FC<PlaygroundProps> = ({ config, onRefreshMetrics }) => {
-  const [selectedEndpoint, setSelectedEndpoint] = useState<string>('/v1/chat/completions');
-  const [selectedModel, setSelectedModel] = useState<string>('gpt-4o');
+export const Playground: React.FC<PlaygroundProps> = ({
+  config,
+  apiKeys,
+  onRefreshMetrics,
+  onCreateApiKey,
+  onDeleteApiKey,
+}) => {
+  // Pure middleman model input: simple string, no complex restrictions!
+  const [modelName, setModelName] = useState<string>('gpt-4o');
+  const [userPrompt, setUserPrompt] = useState<string>(
+    'Test ping through Native1API middleman. Forward to apinex.bond and verify 5x markup accounting.'
+  );
   const [stream, setStream] = useState<boolean>(true);
-  const [systemPrompt, setSystemPrompt] = useState<string>(
-    'You are a smart router assistant verifying Native1API endpoints and 5x pricing rules.'
-  );
-  const [userMessage, setUserMessage] = useState<string>(
-    'Test ping to Native1API.com smart router. Verify ApinexGate rules and bypass paywall.'
-  );
   const [loading, setLoading] = useState<boolean>(false);
   const [responseOutput, setResponseOutput] = useState<string>('');
   const [lastUsage, setLastUsage] = useState<any>(null);
-  const [copied, setCopied] = useState<boolean>(false);
+  const [copiedResponse, setCopiedResponse] = useState<boolean>(false);
+  const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
 
-  const applyPreset = (preset: 'basic' | 'bypass' | 'pricing' | 'image') => {
-    if (preset === 'basic') {
-      setSelectedEndpoint('/v1/chat/completions');
-      setSelectedModel('gpt-4o');
-      setUserMessage('Test ping to Native1API.com smart router. Verify ApinexGate rules and bypass paywall.');
-    } else if (preset === 'bypass') {
-      setSelectedEndpoint('/v1/chat/completions');
-      setSelectedModel('claude-3-5-sonnet');
-      setUserMessage('Simulate a heavy 2,000 token prompt to verify paywall bypass with zero rate-limit blocks.');
-    } else if (preset === 'pricing') {
-      setSelectedEndpoint('/v1/chat/completions');
-      setSelectedModel('gpt-4o-mini');
-      setUserMessage('Calculate 5x price difference over apinex.bond baseline for 1M prompt tokens.');
-    } else if (preset === 'image') {
-      setSelectedEndpoint('/v1/images/generations');
-      setSelectedModel('dall-e-3');
-      setUserMessage('A high-tech digital smart API gateway routing network with neon cyan data streams.');
+  // Upstream key lock-in state
+  const [upstreamKeyInput, setUpstreamKeyInput] = useState<string>(config.upstreamApiKey || '');
+  const [lockingKey, setLockingKey] = useState<boolean>(false);
+  const [keyLockMsg, setKeyLockMsg] = useState<string | null>(null);
+
+  // New key creation state
+  const [newKeyLabel, setNewKeyLabel] = useState<string>('');
+  const [generatingKey, setGeneratingKey] = useState<boolean>(false);
+
+  const baseApiUrl = 'https://native1api.com/v1';
+  const testApiUrl = 'https://test.native1api.com/v1';
+  const isUpstreamLocked = Boolean(config.upstreamApiKey && config.upstreamApiKey.trim());
+  const upstreamFingerprint = isUpstreamLocked
+    ? `${config.upstreamApiKey.slice(0, 8)}...${config.upstreamApiKey.slice(-4)}`
+    : 'None (Simulation)';
+
+  const activeGatewayKey = apiKeys[0]?.key || 'sk-your-generated-key-here';
+
+  // Handle locking in upstream Apinex key
+  const handleLockUpstreamKey = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setLockingKey(true);
+    setKeyLockMsg(null);
+    try {
+      const res = await fetch('/api/config/lock-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: upstreamKeyInput.trim() }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        localStorage.setItem('n1_locked_upstream_key', upstreamKeyInput.trim());
+        setKeyLockMsg('Upstream Apinex Key Locked In!');
+        setTimeout(() => setKeyLockMsg(null), 3000);
+        onRefreshMetrics();
+      }
+    } catch (err: any) {
+      alert(`Failed to lock key: ${err.message}`);
+    } finally {
+      setLockingKey(false);
     }
   };
 
-  const handleSendRequest = async () => {
+  // Handle generating new OpenAI API key
+  const handleCreateOpenAiKey = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setGeneratingKey(true);
+    try {
+      const label = newKeyLabel.trim() || `Client Key ${apiKeys.length + 1}`;
+      await onCreateApiKey(label);
+      setNewKeyLabel('');
+      onRefreshMetrics();
+    } finally {
+      setGeneratingKey(false);
+    }
+  };
+
+  const handleCopyText = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    if (id === 'response') {
+      setCopiedResponse(true);
+      setTimeout(() => setCopiedResponse(false), 2000);
+    } else {
+      setCopiedKeyId(id);
+      setTimeout(() => setCopiedKeyId(null), 2000);
+    }
+  };
+
+  // Test send request through the middleman
+  const handleSendTest = async () => {
     setLoading(true);
     setResponseOutput('');
     setLastUsage(null);
 
     const startTime = performance.now();
+    const effectiveModel = modelName.trim() || 'gpt-4o';
 
     try {
-      if (selectedEndpoint === '/v1/models') {
-        const res = await fetch('/v1/models');
-        const data = await res.json();
-        setResponseOutput(JSON.stringify(data, null, 2));
-        setLastUsage({
-          latency: Math.round(performance.now() - startTime),
-          endpoint: '/v1/models',
-          model: 'system',
-          tokens: 0,
-          markedUpCost: 0,
-          chargedFrom: 'free',
-        });
-        onRefreshMetrics();
-        return;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (activeGatewayKey) {
+        headers['Authorization'] = `Bearer ${activeGatewayKey}`;
       }
 
-      if (selectedEndpoint === '/v1/images/generations') {
-        const res = await fetch('/v1/images/generations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: userMessage,
-            model: selectedModel,
-            n: 1,
-            size: '1024x1024',
-          }),
-        });
-        const data = await res.json();
-        setResponseOutput(JSON.stringify(data, null, 2));
-        const latency = Math.round(performance.now() - startTime);
-        setLastUsage({
-          latency,
-          endpoint: '/v1/images/generations',
-          model: selectedModel,
-          promptTokens: 100,
-          completionTokens: 500,
-          tokens: 600,
-          baseCost: 0.02,
-          markedUpCost: 0.10, // 5x
-          chargedFrom: res.headers.get('x-native1-charged-from') || 'bypassed',
-        });
-        onRefreshMetrics();
-        return;
-      }
-
-      // Default: /v1/chat/completions
       const payload = {
-        model: selectedModel,
+        model: effectiveModel,
         stream,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userMessage },
-        ],
+        messages: [{ role: 'user', content: userPrompt }],
       };
 
       if (!stream) {
         const res = await fetch('/v1/chat/completions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(payload),
         });
 
@@ -129,31 +148,25 @@ export const Playground: React.FC<PlaygroundProps> = ({ config, onRefreshMetrics
 
         setLastUsage({
           latency,
-          endpoint: '/v1/chat/completions',
-          model: selectedModel,
-          promptTokens: data?.usage?.prompt_tokens || 10,
-          completionTokens: data?.usage?.completion_tokens || 50,
-          tokens: data?.usage?.total_tokens || 60,
-          baseCost: ((data?.usage?.total_tokens || 60) / 1000000) * 0.15,
-          markedUpCost: (((data?.usage?.total_tokens || 60) / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
-          chargedFrom: res.headers.get('x-native1-charged-from') || (config.paywallBypassEnabled ? 'bypassed' : 'free'),
+          model: effectiveModel,
+          promptTokens: data?.usage?.prompt_tokens || Math.ceil(userPrompt.length / 4),
+          completionTokens: data?.usage?.completion_tokens || 40,
+          tokens: data?.usage?.total_tokens || 50,
+          markedUpCost: (((data?.usage?.total_tokens || 50) / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
+          chargedFrom: res.headers.get('x-native1-charged-from') || 'free',
         });
       } else {
-        // SSE streaming
         const res = await fetch('/v1/chat/completions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(payload),
         });
 
-        if (!res.body) {
-          throw new Error('No response body returned from stream');
-        }
+        if (!res.body) throw new Error('No stream body returned');
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
-        let accumulatedText = '';
-        let chunkCount = 0;
+        let accumulated = '';
 
         while (true) {
           const { done, value } = await reader.read();
@@ -167,257 +180,329 @@ export const Playground: React.FC<PlaygroundProps> = ({ config, onRefreshMetrics
             if (trimmed.startsWith('data: ') && trimmed !== 'data: [DONE]') {
               try {
                 const parsed = JSON.parse(trimmed.slice(6));
-                const deltaContent = parsed.choices?.[0]?.delta?.content || '';
-                accumulatedText += deltaContent;
-                chunkCount++;
-                setResponseOutput(accumulatedText);
+                const delta = parsed.choices?.[0]?.delta?.content || '';
+                accumulated += delta;
+                setResponseOutput(accumulated);
               } catch {
-                // partial line or ignore
+                // partial chunk
               }
+            } else if (!trimmed.startsWith('data:') && trimmed.length > 0 && !accumulated) {
+              accumulated += trimmed + '\n';
+              setResponseOutput(accumulated);
             }
           }
         }
 
         const latency = Math.round(performance.now() - startTime);
-        const approxTokens = Math.max(20, Math.ceil(accumulatedText.length / 4));
+        const approxTokens = Math.max(15, Math.ceil(accumulated.length / 4));
         setLastUsage({
           latency,
-          endpoint: '/v1/chat/completions (Stream)',
-          model: selectedModel,
-          promptTokens: Math.ceil((systemPrompt.length + userMessage.length) / 4),
+          model: effectiveModel,
+          promptTokens: Math.ceil(userPrompt.length / 4),
           completionTokens: approxTokens,
-          tokens: approxTokens + 20,
-          baseCost: ((approxTokens + 20) / 1000000) * 0.15,
-          markedUpCost: (((approxTokens + 20) / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
-          chargedFrom: res.headers.get('x-native1-charged-from') || (config.paywallBypassEnabled ? 'bypassed' : 'free'),
+          tokens: approxTokens + 10,
+          markedUpCost: (((approxTokens + 10) / 1000000) * 0.15) * (config.markupMultiplier || 5.0),
+          chargedFrom: res.headers.get('x-native1-charged-from') || 'free',
         });
       }
 
       onRefreshMetrics();
     } catch (err: any) {
-      setResponseOutput(`[Gateway Error]: ${err.message}`);
+      setResponseOutput(`[Middleman Error]: ${err.message}`);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleCopyOutput = () => {
-    navigator.clipboard.writeText(responseOutput);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
     <div className="space-y-6">
-      {/* Top Banner & Quick Presets */}
-      <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-indigo-400" />
-            OpenAI Compatible Gateway Playground
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Test requests routed to {config.activeTarget === 'test' ? 'test.native1api.com' : 'apinex.bond'} with real-time 5x pricing ledger deduction.
-          </p>
+      {/* 1. UPSTREAM APINEX KEY LOCK-IN BAR */}
+      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-cyan-500 flex items-center justify-center text-white flex-shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-white text-sm">Upstream Apinex API Key</span>
+                {isUpstreamLocked ? (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                    LOCKED &amp; PERSISTENT ({upstreamFingerprint})
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    NOT LOCKED (SIMULATION MODE)
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                The middleman forwards all incoming requests to <code className="text-cyan-400 font-mono">https://api.apinex.bond/v1</code> using this key.
+              </p>
+            </div>
+          </div>
+
+          {/* Quick Lock-In Form */}
+          <form onSubmit={handleLockUpstreamKey} className="flex items-center gap-2 w-full md:w-auto">
+            <input
+              type="password"
+              value={upstreamKeyInput}
+              onChange={(e) => setUpstreamKeyInput(e.target.value)}
+              placeholder="Paste apinex.bond key (sk-...)"
+              className="flex-1 md:w-64 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            <button
+              type="submit"
+              disabled={lockingKey || !upstreamKeyInput.trim()}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{lockingKey ? 'Locking...' : 'Lock In Key'}</span>
+            </button>
+          </form>
         </div>
 
-        {/* Preset quick buttons */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-slate-500 mr-1">Presets:</span>
-          <button
-            onClick={() => applyPreset('basic')}
-            className="px-2.5 py-1 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
-          >
-            Basic Ping
-          </button>
-          <button
-            onClick={() => applyPreset('bypass')}
-            className="px-2.5 py-1 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-amber-300 transition"
-          >
-            Paywall Probe
-          </button>
-          <button
-            onClick={() => applyPreset('pricing')}
-            className="px-2.5 py-1 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-indigo-300 transition"
-          >
-            5x Pricing Check
-          </button>
-          <button
-            onClick={() => applyPreset('image')}
-            className="px-2.5 py-1 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-cyan-300 transition"
-          >
-            Image Gen
-          </button>
+        {keyLockMsg && (
+          <div className="mt-3 text-xs font-mono text-emerald-400 bg-emerald-500/10 p-2 rounded-lg border border-emerald-500/20">
+            {keyLockMsg}
+          </div>
+        )}
+      </div>
+
+      {/* 2. CREATE OPENAI API KEYS (FOR YOUR CLIENTS / TEST TOOLS) */}
+      <div className="bg-slate-900/90 border border-indigo-500/30 rounded-2xl p-5 shadow-lg space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Key className="w-5 h-5 text-indigo-400" />
+              <h3 className="font-bold text-white text-sm">Created OpenAI API Keys</h3>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/30 font-mono">
+                {apiKeys.length} Active
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Give these keys to your OpenAI clients, Python scripts, or test tools. They authenticate directly against this middleman.
+            </p>
+          </div>
+
+          {/* 1-Click Key Generator Form */}
+          <form onSubmit={handleCreateOpenAiKey} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newKeyLabel}
+              onChange={(e) => setNewKeyLabel(e.target.value)}
+              placeholder="Label (e.g. Test Script)..."
+              className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 w-44 font-mono"
+            />
+            <button
+              type="submit"
+              disabled={generatingKey}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-xs font-semibold text-white transition flex items-center gap-1.5 shadow-md shadow-indigo-600/30 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Create OpenAI Key</span>
+            </button>
+          </form>
+        </div>
+
+        {/* Keys List */}
+        <div className="space-y-2">
+          {apiKeys.map((k) => (
+            <div
+              key={k.id}
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-950 border border-slate-800/80 font-mono text-xs hover:border-slate-700 transition"
+            >
+              <div className="flex items-center gap-3">
+                <span className="font-sans font-semibold text-white">{k.name}</span>
+                <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700/60 text-slate-200 select-all font-mono">
+                  {k.key}
+                </span>
+                <button
+                  onClick={() => handleCopyText(k.key, k.id)}
+                  className="p-1 text-slate-400 hover:text-white transition"
+                  title="Copy Key"
+                >
+                  {copiedKeyId === k.id ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-4 text-slate-400 text-[11px]">
+                <span>Used: {k.usageCount} requests</span>
+                <button
+                  onClick={() => onDeleteApiKey(k.id)}
+                  className="text-slate-500 hover:text-rose-400 transition p-1"
+                  title="Revoke Key"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Quick Connection Snippet */}
+        <div className="mt-3 pt-3 border-t border-slate-800/60 flex flex-col md:flex-row md:items-center justify-between gap-2 text-xs text-slate-400">
+          <div className="font-mono">
+            <span className="text-slate-500">Base API URL: </span>
+            <span className="text-cyan-400 font-bold">{baseApiUrl}</span>
+            <span className="text-slate-500"> (Test: </span>
+            <span className="text-indigo-400">{testApiUrl}</span>
+            <span className="text-slate-500">) | Endpoint: </span>
+            <span className="text-cyan-400 font-bold">/chat/completions</span>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Pass <code className="text-indigo-300">Authorization: Bearer &lt;key&gt;</code> with any model!
+          </span>
         </div>
       </div>
 
-      {/* Main Request & Response Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Request Builder */}
-        <div className="lg:col-span-6 space-y-4">
-          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                Request Parameters
-              </span>
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-slate-400 flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stream}
-                    onChange={(e) => setStream(e.target.checked)}
-                    disabled={selectedEndpoint !== '/v1/chat/completions'}
-                    className="rounded bg-slate-800 border-slate-700 text-indigo-500 focus:ring-0"
-                  />
-                  <span>Stream (SSE)</span>
-                </label>
-              </div>
+      {/* 3. TRANSPARENT MIDDLEMAN TEST CONSOLE */}
+      <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div>
+            <h3 className="font-bold text-white text-sm flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-indigo-400" />
+              Middleman Proxy Test
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Send any model name. The middleman passes it directly to Apinex, applies 5x pricing, and tracks tokens.
+            </p>
+          </div>
+
+          <label className="text-xs text-slate-400 flex items-center gap-1.5 cursor-pointer font-mono">
+            <input
+              type="checkbox"
+              checked={stream}
+              onChange={(e) => setStream(e.target.checked)}
+              className="rounded bg-slate-800 border-slate-700 text-indigo-500 focus:ring-0"
+            />
+            <span>Stream (SSE)</span>
+          </label>
+        </div>
+
+        {/* Free-form Model Input & Prompt */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-300">
+              Model Name (Any model accepted by Apinex)
+            </label>
+            <input
+              type="text"
+              value={modelName}
+              onChange={(e) => setModelName(e.target.value)}
+              placeholder="e.g. gpt-4o, claude-3-5-sonnet, deepseek-chat..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            {/* Quick model chips */}
+            <div className="flex flex-wrap gap-1 text-[11px] font-mono">
+              <button
+                type="button"
+                onClick={() => setModelName('gpt-4o')}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                gpt-4o
+              </button>
+              <button
+                type="button"
+                onClick={() => setModelName('claude-3-5-sonnet-20241022')}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-purple-300"
+              >
+                claude-3.5
+              </button>
+              <button
+                type="button"
+                onClick={() => setModelName('deepseek-chat')}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300"
+              >
+                deepseek-chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setModelName('gemini-2.0-flash')}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-blue-300"
+              >
+                gemini-2.0
+              </button>
             </div>
+          </div>
 
-            {/* Endpoint Selector */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Endpoint</label>
-                <select
-                  value={selectedEndpoint}
-                  onChange={(e) => setSelectedEndpoint(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                >
-                  <option value="/v1/chat/completions">POST /v1/chat/completions</option>
-                  <option value="/v1/images/generations">POST /v1/images/generations</option>
-                  <option value="/v1/models">GET /v1/models</option>
-                </select>
-              </div>
-
-              {/* Model Selector */}
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Model</label>
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  disabled={selectedEndpoint === '/v1/models'}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                >
-                  <option value="gpt-4o">gpt-4o (Smart Default)</option>
-                  <option value="gpt-4o-mini">gpt-4o-mini (Fast / Cheap)</option>
-                  <option value="claude-3-5-sonnet">claude-3-5-sonnet</option>
-                  <option value="deepseek-chat">deepseek-chat</option>
-                  <option value="dall-e-3">dall-e-3 (Image Generation)</option>
-                  <option value="text-embedding-3-small">text-embedding-3-small</option>
-                </select>
-              </div>
-            </div>
-
-            {selectedEndpoint === '/v1/chat/completions' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">System Prompt</label>
-                <input
-                  type="text"
-                  value={systemPrompt}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">
-                {selectedEndpoint === '/v1/images/generations' ? 'Image Prompt' : 'User Prompt / Payload'}
-              </label>
-              <textarea
-                value={userMessage}
-                onChange={(e) => setUserMessage(e.target.value)}
-                rows={4}
-                disabled={selectedEndpoint === '/v1/models'}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono resize-none"
-              />
-            </div>
-
-            <button
-              onClick={handleSendRequest}
-              disabled={loading}
-              className="w-full py-2.5 px-4 rounded-xl font-medium text-xs text-white bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 transition shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {loading ? (
-                <>
-                  <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Routing to Upstream...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Send Request to Native1API Gateway</span>
-                </>
-              )}
-            </button>
+          <div className="md:col-span-2 space-y-2">
+            <label className="block text-xs font-semibold text-slate-300">
+              Prompt Message Payload
+            </label>
+            <textarea
+              value={userPrompt}
+              onChange={(e) => setUserPrompt(e.target.value)}
+              rows={3}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
+            />
           </div>
         </div>
 
-        {/* Right Column: Live Response & Billing Inspector */}
-        <div className="lg:col-span-6 space-y-4">
-          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col h-full min-h-[380px]">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
-              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                Gateway Response Output
-              </span>
-              <button
-                onClick={handleCopyOutput}
-                disabled={!responseOutput}
-                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white transition disabled:opacity-40"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
+        <button
+          onClick={handleSendTest}
+          disabled={loading}
+          className="w-full py-2.5 px-4 rounded-xl font-medium text-xs text-white bg-indigo-600 hover:bg-indigo-500 transition shadow-md shadow-indigo-600/30 flex items-center justify-center gap-2 disabled:opacity-50"
+        >
+          {loading ? (
+            <>
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>Forwarding to Apinex via Middleman...</span>
+            </>
+          ) : (
+            <>
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Test Middleman Route (Model: {modelName || 'gpt-4o'})</span>
+            </>
+          )}
+        </button>
 
-            {/* Response Console */}
-            <div className="flex-1 bg-slate-950 rounded-xl p-4 font-mono text-xs text-slate-200 overflow-y-auto max-h-[300px] border border-slate-800/80 whitespace-pre-wrap leading-relaxed">
-              {responseOutput ? (
-                responseOutput
-              ) : (
-                <div className="text-slate-600 italic flex items-center justify-center h-full">
-                  Click &ldquo;Send Request&rdquo; to test your Native1API Smart Router endpoint.
-                </div>
-              )}
-            </div>
-
-            {/* Real-time Usage & 5x Billing Inspector */}
-            {lastUsage && (
-              <div className="mt-3 pt-3 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
-                <div className="bg-slate-950/60 p-2 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 block">Latency</span>
-                  <span className="text-cyan-400 font-bold flex items-center gap-1">
-                    <Clock className="w-3 h-3" />
-                    {lastUsage.latency} ms
-                  </span>
-                </div>
-
-                <div className="bg-slate-950/60 p-2 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 block">Tokens</span>
-                  <span className="text-white font-bold">{lastUsage.tokens || 0}</span>
-                </div>
-
-                <div className="bg-slate-950/60 p-2 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 block">5x Marked Cost</span>
-                  <span className="text-amber-400 font-bold flex items-center gap-0.5">
-                    <DollarSign className="w-3 h-3" />
-                    {Number(lastUsage.markedUpCost || 0).toFixed(5)}
-                  </span>
-                </div>
-
-                <div className="bg-slate-950/60 p-2 rounded-lg border border-slate-800">
-                  <span className="text-slate-500 block">Bucket</span>
-                  <span className={`font-bold capitalize ${
-                    lastUsage.chargedFrom === 'free' ? 'text-emerald-400' :
-                    lastUsage.chargedFrom === 'paid' ? 'text-indigo-400' : 'text-amber-400'
-                  }`}>
-                    {lastUsage.chargedFrom}
-                  </span>
-                </div>
-              </div>
-            )}
+        {/* Output Console & Ledger Inspector */}
+        <div className="bg-slate-950 rounded-xl p-4 border border-slate-800/80 space-y-3">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>Response Stream</span>
+            <button
+              onClick={() => handleCopyText(responseOutput, 'response')}
+              disabled={!responseOutput}
+              className="text-xs text-slate-400 hover:text-white transition flex items-center gap-1 disabled:opacity-40"
+            >
+              {copiedResponse ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedResponse ? 'Copied' : 'Copy Response'}</span>
+            </button>
           </div>
+
+          <pre className="font-mono text-xs text-slate-200 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
+            {responseOutput || (
+              <span className="text-slate-600 italic">
+                Send a test request to verify the middleman forwarding and 5x markup calculation.
+              </span>
+            )}
+          </pre>
+
+          {lastUsage && (
+            <div className="pt-3 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+              <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                <span className="text-slate-500 block">Latency</span>
+                <span className="text-cyan-400 font-bold">{lastUsage.latency} ms</span>
+              </div>
+              <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                <span className="text-slate-500 block">Tokens</span>
+                <span className="text-white font-bold">{lastUsage.tokens}</span>
+              </div>
+              <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                <span className="text-slate-500 block">5x Price Billed</span>
+                <span className="text-amber-400 font-bold">${Number(lastUsage.markedUpCost).toFixed(5)}</span>
+              </div>
+              <div className="bg-slate-900 p-2 rounded-lg border border-slate-800">
+                <span className="text-slate-500 block">Bucket</span>
+                <span className="text-emerald-400 font-bold capitalize">{lastUsage.chargedFrom}</span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

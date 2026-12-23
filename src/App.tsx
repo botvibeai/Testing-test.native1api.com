@@ -30,16 +30,16 @@ import type {
 } from './types';
 
 const DEFAULT_CONFIG: RouterConfig = {
-  primaryUpstreamUrl: 'https://apinex.bond',
+  primaryUpstreamUrl: 'https://api.apinex.bond/v1',
   testBaseUrl: 'https://test.native1api.com',
-  prodBaseUrl: 'https://native1api.com',
+  prodBaseUrl: 'https://test.native1api.com/v1',
   activeTarget: 'smart_failover',
   upstreamApiKey: '',
   native1ApiKey: '',
   paywallBypassEnabled: true,
   markupMultiplier: 5.0,
   enableStream: true,
-  timeoutMs: 30000,
+  timeoutMs: 15000,
 };
 
 const DEFAULT_BALANCE: TokenBalance = {
@@ -102,7 +102,22 @@ export default function App() {
         fetch('/api/db/status'),
       ]);
 
-      if (configRes.ok) setConfig(await configRes.json());
+      if (configRes.ok) {
+        const loadedConfig = await configRes.json();
+        const cachedKey = localStorage.getItem('n1_locked_upstream_key');
+        if (!loadedConfig.upstreamApiKey && cachedKey) {
+          // Resiliently re-lock cached key to server
+          fetch('/api/config/lock-key', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apiKey: cachedKey }),
+          }).catch(() => {});
+          loadedConfig.upstreamApiKey = cachedKey;
+        } else if (loadedConfig.upstreamApiKey) {
+          localStorage.setItem('n1_locked_upstream_key', loadedConfig.upstreamApiKey);
+        }
+        setConfig(loadedConfig);
+      }
       if (balanceRes.ok) setBalance(await balanceRes.json());
       if (pricingRes.ok) setPricing(await pricingRes.json());
       if (keysRes.ok) setApiKeys(await keysRes.json());
@@ -335,7 +350,13 @@ export default function App() {
 
         {/* Tab Views */}
         {activeTab === 'playground' && (
-          <Playground config={config} onRefreshMetrics={fetchData} />
+          <Playground
+            config={config}
+            apiKeys={apiKeys}
+            onRefreshMetrics={fetchData}
+            onCreateApiKey={handleCreateApiKey}
+            onDeleteApiKey={handleDeleteApiKey}
+          />
         )}
 
         {activeTab === 'router' && (
