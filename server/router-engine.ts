@@ -137,7 +137,7 @@ export function buildTargetUrl(baseUrl: string, endpoint: string): string {
 // Fetch live models from upstream APInex or test endpoint
 export async function fetchLiveUpstreamModels(config: RouterConfig): Promise<{ success: boolean; models: string[]; raw?: any; error?: string }> {
   const targetBaseUrl = config.primaryUpstreamUrl || 'https://api.apinex.bond/v1';
-  const apiKey = config.upstreamApiKey || config.native1ApiKey;
+  const apiKey = config.upstreamApiKey || process.env.TESTNATIVE1_API_KEY || process.env.UPSTREAM_API_KEY || config.native1ApiKey;
 
   try {
     const url = buildTargetUrl(targetBaseUrl, '/v1/models');
@@ -147,7 +147,7 @@ export async function fetchLiveUpstreamModels(config: RouterConfig): Promise<{ s
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    const timeout = setTimeout(() => controller.abort(), config.timeoutMs || 15000);
 
     const res = await fetch(url, { headers, signal: controller.signal });
     clearTimeout(timeout);
@@ -295,11 +295,9 @@ export async function processRouterRequest(options: RouteRequestOptions): Promis
   }
 
   // 2. Middleman key translation: Forwarding to upstream Apinex uses the locked-in upstream API key
-  const upstreamKey = config.upstreamApiKey || (clientKey.startsWith('sk-apinex') ? clientKey : '');
+  const upstreamKey = config.upstreamApiKey || process.env.TESTNATIVE1_API_KEY || process.env.UPSTREAM_API_KEY || (clientKey.startsWith('sk-apinex') ? clientKey : '');
 
-  const shouldUseDirectMock =
-    config.activeTarget === 'mock_simulation' ||
-    (!upstreamKey && (targetBaseUrl.includes('test.native1api.com') || targetBaseUrl.includes('localhost') || !config.upstreamApiKey));
+  const shouldUseDirectMock = config.activeTarget === 'mock_simulation';
 
   if (shouldUseDirectMock) {
     // Local simulation for fast testing

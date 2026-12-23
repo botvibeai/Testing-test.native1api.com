@@ -11,7 +11,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   testBaseUrl: process.env.TEST_NATIVE1_URL || 'https://test.native1api.com',
   prodBaseUrl: process.env.NATIVE1_BASE_URL || 'https://test.native1api.com/v1',
   activeTarget: 'smart_failover',
-  upstreamApiKey: process.env.UPSTREAM_API_KEY || '',
+  upstreamApiKey: process.env.UPSTREAM_API_KEY || process.env.TESTNATIVE1_API_KEY || '',
   native1ApiKey: '',
   paywallBypassEnabled: true, // Bypass paywalls on Native1API for testing
   markupMultiplier: 5.0, // 5x markup
